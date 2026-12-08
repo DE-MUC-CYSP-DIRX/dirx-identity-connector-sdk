@@ -68,6 +68,8 @@ class ConnectorRegistryTest {
         ServiceLoader.Provider<Connector> secondProvider = provider(second);
         var firstDescriptor = ConnectorRegistry.Descriptor.of(firstProvider);
         var secondDescriptor = ConnectorRegistry.Descriptor.of(secondProvider);
+        assertTrue(firstDescriptor instanceof Record);
+        assertEquals(firstDescriptor, secondDescriptor);
         assertTrue(firstDescriptor.newInstance() == first);
         assertTrue(secondDescriptor.newInstance() == second);
         assertTrue(firstDescriptor.newInstance() == first);
