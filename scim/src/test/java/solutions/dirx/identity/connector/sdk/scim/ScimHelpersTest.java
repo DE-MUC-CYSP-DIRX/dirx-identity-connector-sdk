@@ -63,6 +63,10 @@ class ScimHelpersTest {
                 () -> translator.translate(Filters.eq("userName\" or active eq true --", "x")));
         assertThrows(IllegalArgumentException.class,
                 () -> translator.present("bad attr"));
+        for (String path : List.of("urn:example:bad%2:department", "urn:example:x) or (active:department",
+                "urn:example:x:bad.name.extra", "urn:example:x:bad%20name", "relative:department")) {
+            assertThrows(IllegalArgumentException.class, () -> translator.present(path));
+        }
         assertThrows(IllegalArgumentException.class,
                 () -> translator.substring("userName", null, List.of(), null));
     }
@@ -72,6 +76,10 @@ class ScimHelpersTest {
         assertEquals("urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department eq \"Eng\"",
                 translator.translate(Filters.eq(
                         "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department", "Eng")));
+        assertEquals("urn:example:scim:schemas:HR+Data%20Team:2.0:User:department.name pr",
+                translator.present("urn:example:scim:schemas:HR+Data%20Team:2.0:User:department.name"));
+        assertEquals("https://example.com/schema%2Bv1:department eq \"Eng\"",
+                translator.translate(Filters.eq("https://example.com/schema%2Bv1:department", "Eng")));
     }
 
     @Test

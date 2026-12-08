@@ -18,6 +18,7 @@
 
 package solutions.dirx.identity.connector.sdk.scim;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Predicate;
@@ -37,7 +38,9 @@ import solutions.dirx.identity.connector.sdk.api.model.FilterTranslator;
  */
 public class ScimFilterTranslator implements FilterTranslator<String> {
 
-    private static final Pattern ATTRIBUTE_PATH = Pattern.compile("^[A-Za-z][A-Za-z0-9_.:/-]*$");
+    private static final Pattern ATTRIBUTE_PATH = Pattern.compile(
+            "[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)?");
+    private static final Pattern SCHEMA_URI = Pattern.compile("[A-Za-z0-9._~:/?#@!$&'*+,;=%-]+");
     private static final Pattern NON_STRING_VALUE = Pattern.compile(
             "(?i)true|false|null|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
 
@@ -130,10 +133,24 @@ public class ScimFilterTranslator implements FilterTranslator<String> {
     }
 
     private static String validateAttribute(String attribute) {
-        if (attribute == null || !ATTRIBUTE_PATH.matcher(attribute).matches()) {
+        int separator = attribute == null ? -1 : attribute.lastIndexOf(':');
+        String path = attribute == null ? "" : attribute.substring(separator + 1);
+        if (!ATTRIBUTE_PATH.matcher(path).matches()
+                || (separator >= 0 && !validSchemaUri(attribute.substring(0, separator)))) {
             throw new IllegalArgumentException("invalid SCIM attribute path: '" + attribute + "'");
         }
         return attribute;
+    }
+
+    private static boolean validSchemaUri(String schema) {
+        if (!SCHEMA_URI.matcher(schema).matches()) {
+            return false;
+        }
+        try {
+            return URI.create(schema).isAbsolute();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     /**
