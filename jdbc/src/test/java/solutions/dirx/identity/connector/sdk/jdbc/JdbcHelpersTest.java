@@ -173,10 +173,14 @@ class JdbcHelpersTest {
             assertEquals("ID", table.keyColumn().columnName());
             assertEquals(List.of("MYDB", "<null>", "ACCOUNTS"), keyArguments);
 
+            List<String> bothArguments = new ArrayList<>();
+            Connection both = metadataConnection(connection, "PUBLIC", "MYDB", bothArguments);
+            assertEquals("ID", JdbcTable.load(both, "Account", "MYDB.ACCOUNTS", null).keyColumn().columnName());
+            assertEquals(List.of("MYDB", "PUBLIC", "ACCOUNTS"), bothArguments);
             Connection wrongCatalog = metadataConnection(connection, null, "OTHER", new ArrayList<>());
             assertEquals(ErrorCode.CONFIGURATION, assertThrows(ConnectorException.class,
                     () -> JdbcTable.load(wrongCatalog, "Account", "MYDB.ACCOUNTS", "ID")).getErrorCode());
-            Connection wrongSchema = metadataConnection(connection, "OTHER", "MYDB", new ArrayList<>());
+            Connection wrongSchema = metadataConnection(connection, "OTHER", null, new ArrayList<>());
             assertEquals(ErrorCode.CONFIGURATION, assertThrows(ConnectorException.class,
                     () -> JdbcTable.load(wrongSchema, "Account", "MYDB.ACCOUNTS", "ID")).getErrorCode());
             Connection noQualifier = metadataConnection(connection, null, null, new ArrayList<>());

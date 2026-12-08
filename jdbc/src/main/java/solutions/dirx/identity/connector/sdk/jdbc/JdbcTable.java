@@ -152,7 +152,8 @@ public record JdbcTable(String objectType, String quotedName, JdbcColumn keyColu
                 }
                 String rowSchema = rs.getString("TABLE_SCHEM");
                 String rowCatalog = rs.getString("TABLE_CAT");
-                String qualifier = rowSchema != null ? rowSchema : rowCatalog;
+                String qualifier = catalogFilter != null ? (rowCatalog != null ? rowCatalog : rowSchema)
+                        : rowSchema != null ? rowSchema : rowCatalog;
                 if (qualifierFilter != null && qualifier != null && !qualifierFilter.equals(qualifier)) {
                     continue;
                 }
