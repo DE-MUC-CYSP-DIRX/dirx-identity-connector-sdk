@@ -21,13 +21,8 @@ package solutions.dirx.identity.connector.sdk.test;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.Test;
 import solutions.dirx.identity.connector.sdk.api.Connector;
 import solutions.dirx.identity.connector.sdk.api.CreateRequest;
-import solutions.dirx.identity.connector.sdk.api.ConnectorException;
-import solutions.dirx.identity.connector.sdk.api.ResultHandler;
-import solutions.dirx.identity.connector.sdk.api.SearchRequest;
-import solutions.dirx.identity.connector.sdk.api.SearchResult;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
@@ -42,40 +37,6 @@ class InMemoryConnectorContractTest extends ConnectorContractTests {
     @Override
     protected Connector newConnector() {
         return new InMemoryConnector();
-    }
-
-    class UnpagedConnectorContractTest extends InMemoryConnectorContractTest {
-        @Test
-        @Override
-        void filterFindsCreatedObject() throws ConnectorException {
-            create(newObject("existing"));
-            super.filterFindsCreatedObject();
-        }
-
-        @Override
-        protected Connector newConnector() {
-            return new InMemoryConnector() {
-                @Override
-                public SearchResult search(SearchRequest request, ResultHandler handler) throws ConnectorException {
-                    return super.search(request.withPage(0, null), handler);
-                }
-            };
-        }
-
-        @Override
-        protected boolean supportsPaging() {
-            return false;
-        }
-
-        @Override
-        protected SearchFilter filterMatching(CreateRequest request) {
-            return Filters.present("mail");
-        }
-
-        @Override
-        protected CreateRequest nonMatchingObject(CreateRequest request, SearchFilter filter, String suffix) {
-            return null;
-        }
     }
 
     @Override
