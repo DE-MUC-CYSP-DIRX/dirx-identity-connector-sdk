@@ -129,4 +129,19 @@ class OAuth2ClientCredentialsTest {
                 OAuth2ClientCredentials.builder(server.uri("/token"), "client", SecretValue.of("secret"))
                         .parameter("grant_type", "password"));
     }
+
+    @Test
+    void closingRestClientDoesNotCloseSharedAuthenticationTransport() throws Exception {
+        server.on("/token", Reply.of(200, "{\"access_token\":\"token\"}"));
+        server.on("/api/me", Reply.of(200, "{}"));
+        try (var auth = OAuth2ClientCredentials.builder(server.uri("/token"), "client", SecretValue.of("secret"))
+                .build();
+             var second = RestClient.builder(server.uri("/api")).authentication(auth).build()) {
+            var first = RestClient.builder(server.uri("/api")).authentication(auth).build();
+            first.getJson("me");
+            first.close();
+            second.getJson("me");
+            assertEquals(2, server.requests("/token").size());
+        }
+    }
 }

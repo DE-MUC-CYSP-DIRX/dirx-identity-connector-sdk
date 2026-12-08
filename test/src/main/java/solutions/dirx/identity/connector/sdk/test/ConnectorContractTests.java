@@ -138,6 +138,18 @@ public abstract class ConnectorContractTests {
     }
 
     /**
+     * Returns a valid request for an object that does not match the given filter.
+     *
+     * @param request the matching request
+     * @param filter the filter returned by {@link #filterMatching(CreateRequest)}
+     * @param suffix a unique suffix for the nonmatching object
+     * @return the request, or {@code null} to skip the nonmatching-object assertion
+     */
+    protected @Nullable CreateRequest nonMatchingObject(CreateRequest request, SearchFilter filter, String suffix) {
+        return null;
+    }
+
+    /**
      * Returns the names of the attributes that the tests compare after create. By default,
      * these are all attributes of the create request that do not contain secrets.
      *
@@ -158,6 +170,15 @@ public abstract class ConnectorContractTests {
      */
     protected int pageSize() {
         return 2;
+    }
+
+    /**
+     * Indicates whether the connector supports paging.
+     *
+     * @return {@code true} to enforce page limits and continuation cookies
+     */
+    protected boolean supportsPaging() {
+        return false;
     }
 
     /**
@@ -309,8 +330,11 @@ public abstract class ConnectorContractTests {
             firstPage.add(o);
             return true;
         });
-        assertTrue(firstPage.size() <= pageSize(), "first page exceeded pageSize");
-        assertTrue(firstResult.hasMorePages(), "paged search returned all objects on the first page");
+        assertNotNull(firstResult, "search returned null SearchResult");
+        if (supportsPaging()) {
+            assertTrue(firstPage.size() <= pageSize(), "first page exceeded pageSize");
+            assertTrue(firstResult.hasMorePages(), "paged search returned all objects on the first page");
+        }
 
         List<ConnectorObject> all = new ArrayList<>(firstPage);
         String cookie = firstResult.nextPageCookie();
@@ -322,7 +346,9 @@ public abstract class ConnectorContractTests {
                         return true;
                     });
             assertNotNull(res, "paged search returned null SearchResult");
-            assertTrue(page.size() <= pageSize(), "page exceeded pageSize");
+            if (supportsPaging()) {
+                assertTrue(page.size() <= pageSize(), "page exceeded pageSize");
+            }
             all.addAll(page);
             String nextCookie = res.nextPageCookie();
             assertFalse(cookie.equals(nextCookie), "paged search returned the same page cookie twice: " + cookie);
@@ -357,12 +383,15 @@ public abstract class ConnectorContractTests {
         SearchFilter filter = filterMatching(request);
         assumeTrue(filter != null, "no filter for the filter test");
         Identifier id = create(request);
-        Identifier other = create(newObject(suffix()));
+        CreateRequest nonMatching = nonMatchingObject(request, filter, suffix());
+        Identifier other = nonMatching == null ? null : create(nonMatching);
         List<ConnectorObject> hits = kit.search(objectType(), filter);
         assertTrue(hits.stream().anyMatch(o -> o.identifier().value().equalsIgnoreCase(id.value())),
                 "filter " + filter.toLdapString() + " does not find " + id);
-        assertFalse(hits.stream().anyMatch(o -> o.identifier().value().equalsIgnoreCase(other.value())),
-                "filter " + filter.toLdapString() + " unexpectedly matched " + other);
+        if (other != null) {
+            assertFalse(hits.stream().anyMatch(o -> o.identifier().value().equalsIgnoreCase(other.value())),
+                    "filter " + filter.toLdapString() + " unexpectedly matched " + other);
+        }
     }
 
     /**

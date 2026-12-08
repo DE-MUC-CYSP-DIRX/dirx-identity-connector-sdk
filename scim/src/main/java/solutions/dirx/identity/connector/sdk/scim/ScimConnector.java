@@ -357,7 +357,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
             long next = startIndex + received;
             boolean done = totalNode.isNumber()
                     ? (received == 0 || next > totalNode.asLong())
-                    : (received == 0 || received < count);
+                    : received == 0;
             if (done) {
                 return SearchResult.done();
             }

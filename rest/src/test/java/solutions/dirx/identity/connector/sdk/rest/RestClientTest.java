@@ -21,6 +21,7 @@ package solutions.dirx.identity.connector.sdk.rest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -29,6 +30,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -249,6 +251,20 @@ class RestClientTest {
                     () -> c.getJson("https://evil.example/steal"));
             assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
             assertTrue(server.requests().isEmpty());
+        }
+    }
+
+    @Test
+    void rejectsSuppliedClientsThatFollowRedirects() {
+        for (var redirect : List.of(java.net.http.HttpClient.Redirect.NORMAL, java.net.http.HttpClient.Redirect.ALWAYS)) {
+            try (var http = java.net.http.HttpClient.newBuilder().followRedirects(redirect).build()) {
+                assertThrows(IllegalArgumentException.class, () -> client().httpClient(http).build());
+            }
+        }
+        try (var http = java.net.http.HttpClient.newBuilder()
+                .followRedirects(java.net.http.HttpClient.Redirect.NEVER).build();
+             var rest = client().httpClient(http).build()) {
+            assertNotNull(rest);
         }
     }
 

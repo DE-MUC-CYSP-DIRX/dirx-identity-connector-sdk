@@ -112,7 +112,7 @@ public final class RestClient implements AutoCloseable {
     @Override
     public void close() {
         if (authentication instanceof OAuth2ClientCredentials oauth) {
-            oauth.close();
+            oauth.invalidate();
         }
         if (ownsHttpClient) {
             httpClient.close();
@@ -537,7 +537,8 @@ public final class RestClient implements AutoCloseable {
         }
 
         /**
-         * Uses an externally created HTTP client. Connect timeout and SSL context are then ignored.
+         * Uses an externally created HTTP client with redirects disabled. Connect timeout and SSL context
+         * are then ignored.
          *
          * @param value the client
          * @return this builder
@@ -642,10 +643,14 @@ public final class RestClient implements AutoCloseable {
          * Builds the client.
          *
          * @return the client
+         * @throws IllegalArgumentException if the supplied client follows redirects
          */
         public RestClient build() {
             boolean ownsClient = httpClient == null;
             HttpClient client = httpClient;
+            if (client != null && client.followRedirects() != HttpClient.Redirect.NEVER) {
+                throw new IllegalArgumentException("httpClient must not follow redirects");
+            }
             if (client == null) {
                 HttpClient.Builder hb = HttpClient.newBuilder()
                         .connectTimeout(connectTimeout)

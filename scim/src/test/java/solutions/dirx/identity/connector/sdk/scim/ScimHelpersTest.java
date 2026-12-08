@@ -107,8 +107,10 @@ class ScimHelpersTest {
             String body;
             if (query != null && query.contains("startIndex=1")) {
                 body = "{\"Resources\":[{\"id\":\"1\",\"userName\":\"u1\"},{\"id\":\"2\",\"userName\":\"u2\"}]}";
-            } else {
+            } else if (query != null && query.contains("startIndex=3")) {
                 body = "{\"Resources\":[{\"id\":\"3\",\"userName\":\"u3\"}]}";
+            } else {
+                body = "{\"Resources\":[]}";
             }
             byte[] bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/scim+json");
@@ -121,7 +123,7 @@ class ScimHelpersTest {
             var config = solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration.builder()
                     .connection(solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings.builder()
                             .url("http://127.0.0.1:" + server.getAddress().getPort()).build())
-                    .property(ScimConnector.PROP_PAGE_SIZE, "2")
+                    .property(ScimConnector.PROP_PAGE_SIZE, "5")
                     .build();
             connector.init(solutions.dirx.identity.connector.sdk.api.config.ConnectorContext.of("scim-test", config));
             List<String> ids = new java.util.ArrayList<>();
@@ -130,6 +132,20 @@ class ScimHelpersTest {
                         ids.add(obj.identifier().value());
                         return true;
                     });
+            assertEquals(List.of("1", "2", "3"), ids);
+
+            ids.clear();
+            var request = solutions.dirx.identity.connector.sdk.api.SearchRequest.of("User", null).withPage(5, null);
+            var page = connector.search(request, obj -> {
+                ids.add(obj.identifier().value());
+                return true;
+            });
+            while (page.hasMorePages()) {
+                page = connector.search(request.withPage(5, page.nextPageCookie()), obj -> {
+                    ids.add(obj.identifier().value());
+                    return true;
+                });
+            }
             assertEquals(List.of("1", "2", "3"), ids);
 
             connector.update(new solutions.dirx.identity.connector.sdk.api.UpdateRequest(
