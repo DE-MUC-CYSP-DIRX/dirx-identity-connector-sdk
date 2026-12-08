@@ -212,7 +212,7 @@ public final class Json {
                             merged.add(v);
                         }
                     }
-                    set(target, m.attributeName(), merged, true);
+                    set(target, m.attributeName(), merged, multiValued.test(m.attributeName()));
                 }
                 case DELETE -> {
                     if (m.values().isEmpty()) {
@@ -234,7 +234,7 @@ public final class Json {
 
     private static List<Object> current(ObjectNode root, String dotted) {
         JsonNode node = root;
-        for (String part : dotted.split("\\.")) {
+        for (String part : splitPath(dotted)) {
             node = node.path(part);
         }
         Map<String, List<Object>> values = new LinkedHashMap<>();
@@ -243,7 +243,7 @@ public final class Json {
     }
 
     private static void set(ObjectNode root, String dotted, List<Object> values, boolean asArray) {
-        String[] parts = dotted.split("\\.");
+        String[] parts = splitPath(dotted);
         ObjectNode parent = root;
         for (int i = 0; i < parts.length - 1; i++) {
             JsonNode child = parent.get(parts[i]);
@@ -264,5 +264,15 @@ public final class Json {
             ArrayNode array = parent.putArray(leaf);
             values.forEach(v -> array.add(toNode(v)));
         }
+    }
+
+    private static String[] splitPath(String dotted) {
+        String[] parts = dotted.split("\\.", -1);
+        for (String part : parts) {
+            if (part.isEmpty()) {
+                throw new IllegalArgumentException("invalid attribute path: '" + dotted + "'");
+            }
+        }
+        return parts;
     }
 }

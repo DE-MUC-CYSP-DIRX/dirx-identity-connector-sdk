@@ -77,11 +77,12 @@ public final class JdbcValues {
                     "attribute " + column.attributeName() + " requires a number: " + s, e);
         }
         if (column.isBoolean()) {
-            if (!s.equalsIgnoreCase("true") && !s.equalsIgnoreCase("false")) {
+            String trimmed = s.strip();
+            if (!trimmed.equalsIgnoreCase("true") && !trimmed.equalsIgnoreCase("false")) {
                 throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION,
                         "attribute " + column.attributeName() + " requires true or false: " + s);
             }
-            return Boolean.valueOf(s);
+            return Boolean.valueOf(trimmed);
         }
         return s;
     }

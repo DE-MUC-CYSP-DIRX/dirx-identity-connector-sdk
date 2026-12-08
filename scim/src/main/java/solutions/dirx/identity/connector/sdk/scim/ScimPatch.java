@@ -93,6 +93,17 @@ public final class ScimPatch {
     }
 
     /**
+     * Tells whether a PATCH body built by {@link #build} contains at least one operation.
+     *
+     * @param patch the PATCH request body
+     * @return {@code true} if {@code Operations} is a non-empty array
+     */
+    public static boolean hasOperations(ObjectNode patch) {
+        JsonNode ops = patch.path("Operations");
+        return ops.isArray() && !ops.isEmpty();
+    }
+
+    /**
      * Converts a value to JSON. JSON object strings become objects.
      *
      * @param value the value

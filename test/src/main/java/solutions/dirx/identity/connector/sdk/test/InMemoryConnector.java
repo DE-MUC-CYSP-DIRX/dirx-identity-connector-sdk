@@ -24,6 +24,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -167,6 +168,9 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
     @Override
     public SearchResult search(SearchRequest request, ResultHandler handler) throws ConnectorException {
         Map<String, ConnectorObject> store = state();
+        if (request.objectType() == null) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, "Object type is required");
+        }
         List<ConnectorObject> hits;
         if (request.scope() == SearchScope.OBJECT && request.base() != null) {
             ConnectorObject object = store.get(key(request.objectType(), request.base()));
@@ -180,7 +184,9 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
                     .toList();
         }
         int offset = parseCookie(request.pageCookie());
-        int end = request.pageSize() > 0 ? Math.min(hits.size(), offset + request.pageSize()) : hits.size();
+        int end = request.pageSize() > 0
+                ? (int) Math.min(hits.size(), (long) offset + request.pageSize())
+                : hits.size();
         for (int i = offset; i < end; i++) {
             if (!handler.handle(project(hits.get(i), request))) {
                 return SearchResult.done();
@@ -223,7 +229,11 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
             return 0;
         }
         try {
-            return Integer.parseInt(cookie);
+            int offset = Integer.parseInt(cookie);
+            if (offset < 0) {
+                throw new ConnectorException(ErrorCode.INVALID_REQUEST, "Invalid page cookie: " + cookie);
+            }
+            return offset;
         } catch (NumberFormatException e) {
             throw new ConnectorException(ErrorCode.INVALID_REQUEST, "Invalid page cookie: " + cookie, e);
         }
@@ -236,7 +246,7 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
             case REPLACE -> current = new ArrayList<>(mod.values());
             case ADD -> {
                 for (Object v : mod.values()) {
-                    if (current.contains(v)) {
+                    if (indexOfValue(current, v) >= 0) {
                         throw new ConnectorException(ErrorCode.ATTRIBUTE_OR_VALUE_EXISTS,
                                 "Value exists in " + mod.attributeName());
                     }
@@ -252,10 +262,12 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
                     current.clear();
                 } else {
                     for (Object v : mod.values()) {
-                        if (!current.remove(v)) {
+                        int pos = indexOfValue(current, v);
+                        if (pos < 0) {
                             throw new ConnectorException(ErrorCode.NO_SUCH_ATTRIBUTE,
                                     "No such value in " + mod.attributeName());
                         }
+                        current.remove(pos);
                     }
                 }
             }
@@ -266,6 +278,15 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
         if (!current.isEmpty()) {
             attributes.add(new Attribute(mod.attributeName(), current));
         }
+    }
+
+    private static int indexOfValue(List<Object> values, Object target) {
+        for (int i = 0; i < values.size(); i++) {
+            if (Objects.deepEquals(values.get(i), target)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static int indexOf(List<Attribute> attributes, String name) {

@@ -18,6 +18,7 @@
 
 package solutions.dirx.identity.connector.sdk.api.model;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -45,8 +46,16 @@ public record Attribute(String name, List<Object> values) {
             throw new IllegalArgumentException("attribute name must not be blank");
         }
         this.name = name;
-        this.values = values == null ? List.of() : List.copyOf(values);
-        this.values.forEach(Attribute::checkValueType);
+        if (values == null || values.isEmpty()) {
+            this.values = List.of();
+        } else {
+            List<Object> copy = new ArrayList<>(values.size());
+            for (Object v : values) {
+                checkValueType(v);
+                copy.add(v instanceof byte[] b ? b.clone() : v);
+            }
+            this.values = List.copyOf(copy);
+        }
     }
 
     /**
@@ -93,13 +102,35 @@ public record Attribute(String name, List<Object> values) {
         return values.isEmpty();
     }
 
+    @Override
+    public List<Object> values() {
+        return cloneBytes(values);
+    }
+
+    static List<Object> cloneBytes(List<Object> values) {
+        for (int i = 0; i < values.size(); i++) {
+            if (values.get(i) instanceof byte[]) {
+                List<Object> copy = new ArrayList<>(values.size());
+                for (Object v : values) {
+                    copy.add(v instanceof byte[] b ? b.clone() : v);
+                }
+                return List.copyOf(copy);
+            }
+        }
+        return values;
+    }
+
     /**
      * Returns the first value.
      *
      * @return the first value, or empty
      */
     public Optional<Object> first() {
-        return values.isEmpty() ? Optional.empty() : Optional.of(values.getFirst());
+        if (values.isEmpty()) {
+            return Optional.empty();
+        }
+        Object v = values.getFirst();
+        return Optional.of(v instanceof byte[] b ? b.clone() : v);
     }
 
     /**

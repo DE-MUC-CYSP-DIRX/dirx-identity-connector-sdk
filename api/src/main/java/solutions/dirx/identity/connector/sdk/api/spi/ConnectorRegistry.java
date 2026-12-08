@@ -19,9 +19,14 @@
 package solutions.dirx.identity.connector.sdk.api.spi;
 
 import java.lang.reflect.InvocationTargetException;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import org.jspecify.annotations.Nullable;
 import solutions.dirx.identity.connector.sdk.api.Connector;
@@ -38,6 +43,48 @@ import solutions.dirx.identity.connector.sdk.api.ErrorCode;
  */
 public final class ConnectorRegistry {
 
+    private static final ReferenceQueue<Descriptor> STALE_DESCRIPTORS = new ReferenceQueue<>();
+    private static final Map<DescriptorReference, ServiceLoader.Provider<Connector>> PROVIDERS = new HashMap<>();
+
+    private static synchronized void remember(Descriptor descriptor, ServiceLoader.Provider<Connector> provider) {
+        removeStaleDescriptors();
+        PROVIDERS.put(new DescriptorReference(descriptor, STALE_DESCRIPTORS), provider);
+    }
+
+    private static synchronized ServiceLoader.@Nullable Provider<Connector> providerFor(Descriptor descriptor) {
+        removeStaleDescriptors();
+        return PROVIDERS.get(new DescriptorReference(descriptor, null));
+    }
+
+    private static void removeStaleDescriptors() {
+        DescriptorReference stale;
+        while ((stale = (DescriptorReference) STALE_DESCRIPTORS.poll()) != null) {
+            PROVIDERS.remove(stale);
+        }
+    }
+
+    private static final class DescriptorReference extends WeakReference<Descriptor> {
+        private final int hash;
+
+        private DescriptorReference(Descriptor descriptor, @Nullable ReferenceQueue<Descriptor> queue) {
+            super(descriptor, queue);
+            hash = System.identityHashCode(descriptor);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof DescriptorReference that)) return false;
+            Descriptor descriptor = get();
+            return descriptor != null && descriptor == that.get();
+        }
+    }
+
     private final List<Descriptor> connectors;
 
     private ConnectorRegistry(List<Descriptor> connectors) {
@@ -53,7 +100,6 @@ public final class ConnectorRegistry {
     public static ConnectorRegistry load(@Nullable ClassLoader classLoader) {
         @Nullable ClassLoader cl = classLoader != null ? classLoader : Thread.currentThread().getContextClassLoader();
         List<Descriptor> list = ServiceLoader.load(Connector.class, cl).stream()
-                .map(ServiceLoader.Provider::type)
                 .map(Descriptor::of)
                 .toList();
         return new ConnectorRegistry(list);
@@ -83,16 +129,15 @@ public final class ConnectorRegistry {
     /**
      * Describes a registered connector.
      *
-     * @param name        the name from {@link ConnectorInfo}, or the class name if not annotated
-     * @param version     the version
+     * @param name the name from {@link ConnectorInfo}, or the class name if not annotated
+     * @param version the version
      * @param displayName the display name
      * @param description the description
      * @param objectTypes the supported object types
-     * @param type        the connector class
+     * @param type the connector class
      */
     public record Descriptor(String name, String version, String displayName, String description,
                              List<String> objectTypes, Class<? extends Connector> type) {
-
         /** Validates and copies the components. */
         public Descriptor(String name, String version, String displayName, String description,
                           @Nullable List<String> objectTypes, Class<? extends Connector> type) {
@@ -122,6 +167,12 @@ public final class ConnectorRegistry {
                     List.of(info.objectTypes()), type);
         }
 
+        static Descriptor of(ServiceLoader.Provider<Connector> provider) {
+            Descriptor descriptor = of(provider.type());
+            remember(descriptor, provider);
+            return descriptor;
+        }
+
         /**
          * Creates a new, uninitialized connector instance.
          *
@@ -129,6 +180,16 @@ public final class ConnectorRegistry {
          * @throws ConnectorException with {@link ErrorCode#CONFIGURATION} if the class cannot be instantiated
          */
         public Connector newInstance() throws ConnectorException {
+            ServiceLoader.Provider<Connector> provider = providerFor(this);
+            if (provider != null) {
+                try {
+                    return provider.get();
+                } catch (ServiceConfigurationError e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    throw new ConnectorException(ErrorCode.CONFIGURATION,
+                            "cannot instantiate connector " + type.getName(), cause);
+                }
+            }
             try {
                 return type.getDeclaredConstructor().newInstance();
             } catch (InvocationTargetException e) {

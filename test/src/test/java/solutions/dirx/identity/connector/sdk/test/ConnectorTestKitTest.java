@@ -102,4 +102,46 @@ class ConnectorTestKitTest {
     void inMemoryConnectorIsDiscoverable() {
         assertTrue(ConnectorRegistry.load(getClass().getClassLoader()).find("in-memory").isPresent());
     }
+
+    @Test
+    void inMemoryConnectorGuardsCookiesAndBinaryValues() throws ConnectorException {
+        try (ConnectorTestKit kit = ConnectorTestKit.open(new InMemoryConnector(),
+                MapConnectorConfiguration.of(Map.of()))) {
+            ConnectorException neg = assertThrows(ConnectorException.class,
+                    () -> kit.searchAll(SearchRequest.of("user", null).withPage(2, "-1")));
+            assertEquals(ErrorCode.INVALID_REQUEST, neg.getErrorCode());
+
+            Identifier id = Identifier.of("b1");
+            kit.create("user", id, Attribute.of("photo", new byte[] {1, 2, 3}));
+            ConnectorException dup = assertThrows(ConnectorException.class,
+                    () -> kit.update("user", id, Modification.add("photo", new byte[] {1, 2, 3})));
+            assertEquals(ErrorCode.ATTRIBUTE_OR_VALUE_EXISTS, dup.getErrorCode());
+            kit.update("user", id, Modification.delete("photo", new byte[] {1, 2, 3}));
+            assertTrue(kit.read("user", id).orElseThrow().attribute("photo").isEmpty());
+        }
+    }
+
+    @Test
+    void inMemoryConnectorIsDiscoverableInJpmsModuleLayer() throws Exception {
+        java.nio.file.Path[] modulePaths = {
+                java.nio.file.Path.of(Connector.class.getProtectionDomain().getCodeSource().getLocation().toURI()),
+                java.nio.file.Path.of(InMemoryConnector.class.getProtectionDomain().getCodeSource().getLocation().toURI()),
+                java.nio.file.Path.of(Test.class.getProtectionDomain().getCodeSource().getLocation().toURI()),
+                java.nio.file.Path.of(org.junit.platform.commons.JUnitException.class.getProtectionDomain().getCodeSource().getLocation().toURI()),
+                java.nio.file.Path.of(org.opentest4j.AssertionFailedError.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+        };
+        java.lang.module.ModuleFinder finder = java.lang.module.ModuleFinder.of(modulePaths);
+        java.lang.module.Configuration cf = ModuleLayer.boot().configuration().resolveAndBind(
+                finder, java.lang.module.ModuleFinder.of(),
+                java.util.Set.of("solutions.dirx.identity.connector.sdk.api",
+                        "solutions.dirx.identity.connector.sdk.test"));
+        ModuleLayer layer = ModuleLayer.boot().defineModulesWithOneLoader(
+                cf, ClassLoader.getPlatformClassLoader());
+        Class<?> api = layer.findLoader("solutions.dirx.identity.connector.sdk.api")
+                .loadClass(Connector.class.getName());
+        List<String> providers = java.util.ServiceLoader.load(layer, api).stream()
+                .map(p -> p.type().getName())
+                .toList();
+        assertTrue(providers.contains(InMemoryConnector.class.getName()));
+    }
 }

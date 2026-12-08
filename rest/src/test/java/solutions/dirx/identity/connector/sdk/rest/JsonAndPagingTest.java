@@ -71,11 +71,18 @@ class JsonAndPagingTest {
                 "{\"mail\":\"a@x\",\"roles\":[\"a\",\"b\"],\"name\":{\"givenName\":\"J\"}}");
         Json.apply(o, List.of(
                 Modification.replace("mail", "b@x"),
+                Modification.add("displayName", "Alice"),
                 Modification.add("roles", "b", "c"),
                 Modification.delete("roles", "a"),
                 Modification.delete("name.givenName"),
                 Modification.replace("name.familyName", "Doe")), n -> n.equals("roles"));
-        assertEquals("{\"mail\":\"b@x\",\"roles\":[\"b\",\"c\"],\"name\":{\"familyName\":\"Doe\"}}", o.toString());
+        assertEquals(
+                "{\"mail\":\"b@x\",\"roles\":[\"b\",\"c\"],\"name\":{\"familyName\":\"Doe\"},\"displayName\":\"Alice\"}",
+                o.toString());
+        assertThrows(IllegalArgumentException.class,
+                () -> Json.apply(Json.object(), List.of(Modification.replace(".", "x")), n -> false));
+        assertThrows(IllegalArgumentException.class,
+                () -> Json.toObject(List.of(Attribute.of("a..b", "x"))));
     }
 
     @Test
@@ -84,6 +91,12 @@ class JsonAndPagingTest {
         assertEquals(1, PageCookies.offset(null, 1));
         assertEquals("https://h/next?x=1", PageCookies.token(PageCookies.ofToken("https://h/next?x=1")));
         assertNull(PageCookies.token(null));
+        assertThrows(IllegalArgumentException.class, () -> PageCookies.ofOffset(-1));
+        assertThrows(NullPointerException.class, () -> PageCookies.ofToken(null));
+        String negCookie = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("o:-5".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        ConnectorException neg = assertThrows(ConnectorException.class, () -> PageCookies.offset(negCookie, 0));
+        assertEquals(ErrorCode.INVALID_REQUEST, neg.getErrorCode());
         ConnectorException e = assertThrows(ConnectorException.class,
                 () -> PageCookies.offset(PageCookies.ofToken("t"), 0));
         assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());

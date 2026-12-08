@@ -19,6 +19,7 @@
 package solutions.dirx.identity.connector.sdk.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,6 +47,7 @@ import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.SchemaOp;
 import solutions.dirx.identity.connector.sdk.api.SearchOp;
 import solutions.dirx.identity.connector.sdk.api.SearchRequest;
+import solutions.dirx.identity.connector.sdk.api.SearchResult;
 import solutions.dirx.identity.connector.sdk.api.TestOp;
 import solutions.dirx.identity.connector.sdk.api.UpdateOp;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorConfiguration;
@@ -136,6 +138,18 @@ public abstract class ConnectorContractTests {
     }
 
     /**
+     * Returns a valid request for an object that does not match the given filter.
+     *
+     * @param request the matching request
+     * @param filter the filter returned by {@link #filterMatching(CreateRequest)}
+     * @param suffix a unique suffix for the nonmatching object
+     * @return the request, or {@code null} to skip the nonmatching-object assertion
+     */
+    protected @Nullable CreateRequest nonMatchingObject(CreateRequest request, SearchFilter filter, String suffix) {
+        return null;
+    }
+
+    /**
      * Returns the names of the attributes that the tests compare after create. By default,
      * these are all attributes of the create request that do not contain secrets.
      *
@@ -156,6 +170,15 @@ public abstract class ConnectorContractTests {
      */
     protected int pageSize() {
         return 2;
+    }
+
+    /**
+     * Indicates whether the connector supports paging.
+     *
+     * @return {@code true} to enforce page limits and continuation cookies
+     */
+    protected boolean supportsPaging() {
+        return false;
     }
 
     /**
@@ -247,10 +270,20 @@ public abstract class ConnectorContractTests {
         replaceCreated(id, current);
         ConnectorObject object = kit.read(objectType(), current)
                 .orElseGet(() -> fail("Updated object " + current + " not found"));
-        if (mod.operation() == Modification.Operation.REPLACE) {
-            List<String> expected = mod.asAttribute().strings();
-            List<String> actual = object.attribute(mod.attributeName()).map(Attribute::strings).orElse(List.of());
-            assertEquals(lower(expected), lower(actual), "values of " + mod.attributeName());
+        List<String> actual = lower(object.attribute(mod.attributeName()).map(Attribute::strings).orElse(List.of()));
+        List<String> modValues = lower(mod.asAttribute().strings());
+        switch (mod.operation()) {
+            case REPLACE -> assertEquals(modValues, actual, "values of " + mod.attributeName());
+            case ADD -> assertTrue(actual.containsAll(modValues), "added values missing from " + mod.attributeName());
+            case DELETE -> {
+                if (modValues.isEmpty()) {
+                    assertTrue(actual.isEmpty(), "expected " + mod.attributeName() + " to be removed");
+                } else {
+                    for (String removed : modValues) {
+                        assertFalse(actual.contains(removed), "deleted value still present in " + mod.attributeName());
+                    }
+                }
+            }
         }
     }
 
@@ -291,8 +324,37 @@ public abstract class ConnectorContractTests {
         for (int i = 0; i < count; i++) {
             ids.add(create(newObject(suffix())));
         }
-        SearchRequest request = SearchRequest.of(objectType(), null).withPage(pageSize(), null);
-        List<String> found = kit.searchAll(request).stream()
+        SearchRequest firstRequest = SearchRequest.of(objectType(), null).withPage(pageSize(), null);
+        List<ConnectorObject> firstPage = new ArrayList<>();
+        SearchResult firstResult = ((SearchOp) kit.connector()).search(firstRequest, o -> {
+            firstPage.add(o);
+            return true;
+        });
+        assertNotNull(firstResult, "search returned null SearchResult");
+        if (supportsPaging()) {
+            assertTrue(firstPage.size() <= pageSize(), "first page exceeded pageSize");
+            assertTrue(firstResult.hasMorePages(), "paged search returned all objects on the first page");
+        }
+
+        List<ConnectorObject> all = new ArrayList<>(firstPage);
+        String cookie = firstResult.nextPageCookie();
+        while (cookie != null) {
+            List<ConnectorObject> page = new ArrayList<>();
+            SearchResult res = ((SearchOp) kit.connector()).search(
+                    firstRequest.withPage(pageSize(), cookie), o -> {
+                        page.add(o);
+                        return true;
+                    });
+            assertNotNull(res, "paged search returned null SearchResult");
+            if (supportsPaging()) {
+                assertTrue(page.size() <= pageSize(), "page exceeded pageSize");
+            }
+            all.addAll(page);
+            String nextCookie = res.nextPageCookie();
+            assertFalse(cookie.equals(nextCookie), "paged search returned the same page cookie twice: " + cookie);
+            cookie = nextCookie;
+        }
+        List<String> found = all.stream()
                 .map(o -> o.identifier().value().toLowerCase(Locale.ROOT))
                 .toList();
         for (Identifier id : ids) {
@@ -321,9 +383,15 @@ public abstract class ConnectorContractTests {
         SearchFilter filter = filterMatching(request);
         assumeTrue(filter != null, "no filter for the filter test");
         Identifier id = create(request);
+        CreateRequest nonMatching = nonMatchingObject(request, filter, suffix());
+        Identifier other = nonMatching == null ? null : create(nonMatching);
         List<ConnectorObject> hits = kit.search(objectType(), filter);
         assertTrue(hits.stream().anyMatch(o -> o.identifier().value().equalsIgnoreCase(id.value())),
                 "filter " + filter.toLdapString() + " does not find " + id);
+        if (other != null) {
+            assertFalse(hits.stream().anyMatch(o -> o.identifier().value().equalsIgnoreCase(other.value())),
+                    "filter " + filter.toLdapString() + " unexpectedly matched " + other);
+        }
     }
 
     /**

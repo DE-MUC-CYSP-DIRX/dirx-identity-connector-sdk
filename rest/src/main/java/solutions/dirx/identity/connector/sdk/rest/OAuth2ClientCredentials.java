@@ -43,7 +43,7 @@ import tools.jackson.databind.JsonNode;
  * OAuth 2.0 client credentials grant (RFC 6749, section 4.4). The access token is cached and
  * renewed shortly before it expires or after the target rejected it.
  */
-public final class OAuth2ClientCredentials implements HttpAuthentication {
+public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCloseable {
 
     private static final Duration EXPIRY_SKEW = Duration.ofSeconds(30);
     private static final Duration DEFAULT_LIFETIME = Duration.ofMinutes(5);
@@ -55,6 +55,7 @@ public final class OAuth2ClientCredentials implements HttpAuthentication {
     private final boolean credentialsInBody;
     private final Map<String, String> extraParameters;
     private final HttpClient httpClient;
+    private final boolean ownsHttpClient;
     private final Duration timeout;
     private final Clock clock;
 
@@ -68,6 +69,10 @@ public final class OAuth2ClientCredentials implements HttpAuthentication {
         this.scope = b.scope;
         this.credentialsInBody = b.credentialsInBody;
         this.extraParameters = Map.copyOf(b.extraParameters);
+        if (b.httpClient != null && b.httpClient.followRedirects() != HttpClient.Redirect.NEVER) {
+            throw new IllegalArgumentException("httpClient must not follow redirects");
+        }
+        this.ownsHttpClient = b.httpClient == null;
         this.httpClient = b.httpClient != null ? b.httpClient : HttpClient.newHttpClient();
         this.timeout = b.timeout;
         this.clock = b.clock;
@@ -103,6 +108,15 @@ public final class OAuth2ClientCredentials implements HttpAuthentication {
             accessToken = null;
         }
         expiresAt = Instant.MIN;
+    }
+
+    /** Invalidates the cached access token and closes the HTTP client if owned by this instance. */
+    @Override
+    public void close() {
+        invalidate();
+        if (ownsHttpClient) {
+            httpClient.close();
+        }
     }
 
     private SecretValue token() throws ConnectorException {
@@ -224,12 +238,18 @@ public final class OAuth2ClientCredentials implements HttpAuthentication {
          * @return this builder
          */
         public Builder parameter(String name, String value) {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(value, "value");
+            if ("grant_type".equals(name)) {
+                throw new IllegalArgumentException("grant_type cannot be overridden");
+            }
             extraParameters.put(name, value);
             return this;
         }
 
         /**
          * Sets the HTTP client used for token requests, e.g. to share TLS settings.
+         * The client must not follow redirects.
          *
          * @param value the client
          * @return this builder
@@ -265,6 +285,7 @@ public final class OAuth2ClientCredentials implements HttpAuthentication {
          * Builds the authentication.
          *
          * @return the authentication
+         * @throws IllegalArgumentException if the supplied client follows redirects
          */
         public OAuth2ClientCredentials build() {
             return new OAuth2ClientCredentials(this);

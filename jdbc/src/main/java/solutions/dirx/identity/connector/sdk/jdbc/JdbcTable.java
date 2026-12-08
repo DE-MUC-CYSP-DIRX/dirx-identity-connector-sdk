@@ -99,15 +99,16 @@ public record JdbcTable(String objectType, String quotedName, JdbcColumn keyColu
             table = tableName.substring(dot + 1);
         }
         for (String[] candidate : candidates(schema, table)) {
-            List<JdbcColumn> columns = readColumns(meta, candidate[0], candidate[1]);
-            if (columns.isEmpty()) {
+            TableColumns result = readColumns(meta, candidate[0], candidate[1]);
+            if (result.columns().isEmpty()) {
                 continue;
             }
             String quote = identifierQuote(meta);
             String quotedTable = (candidate[0] != null ? quote(candidate[0], quote) + "." : "") + quote(candidate[1], quote);
             Map<String, JdbcColumn> byName = new LinkedHashMap<>();
-            columns.forEach(c -> byName.put(c.attributeName().toLowerCase(Locale.ROOT), c));
-            String keyName = keyColumn != null ? keyColumn : primaryKey(meta, candidate[0], candidate[1], tableName);
+            result.columns().forEach(c -> byName.put(c.attributeName().toLowerCase(Locale.ROOT), c));
+            String keyName = keyColumn != null ? keyColumn
+                    : primaryKey(meta, result.catalog(), result.schema(), candidate[1], tableName);
             JdbcColumn key = byName.get(keyName.toLowerCase(Locale.ROOT));
             if (key == null) {
                 throw new ConnectorException(ErrorCode.CONFIGURATION,
@@ -126,14 +127,38 @@ public record JdbcTable(String objectType, String quotedName, JdbcColumn keyColu
         return list;
     }
 
-    private static List<JdbcColumn> readColumns(DatabaseMetaData meta, String schema, String table) throws SQLException {
+    private record TableColumns(List<JdbcColumn> columns, @Nullable String catalog, @Nullable String schema) { }
+
+    private static TableColumns readColumns(DatabaseMetaData meta, @Nullable String schema, String table) throws SQLException {
+        TableColumns result = readColumns(meta, null, schema, table);
+        if (result.columns().isEmpty() && schema != null) {
+            result = readColumns(meta, schema, null, table);
+        }
+        return result;
+    }
+
+    private static TableColumns readColumns(DatabaseMetaData meta, @Nullable String catalogFilter,
+                                            @Nullable String schemaFilter, String table) throws SQLException {
         String quote = identifierQuote(meta);
         List<JdbcColumn> columns = new ArrayList<>();
-        try (ResultSet rs = meta.getColumns(null, schema, escapePattern(meta, table), null)) {
+        String catalog = null;
+        String foundSchema = schemaFilter;
+        String qualifierFilter = schemaFilter != null ? schemaFilter : catalogFilter;
+        String schemaPattern = schemaFilter == null ? null : escapePattern(meta, schemaFilter);
+        try (ResultSet rs = meta.getColumns(catalogFilter, schemaPattern, escapePattern(meta, table), null)) {
             while (rs.next()) {
                 if (!table.equals(rs.getString("TABLE_NAME"))) {
                     continue;
                 }
+                String rowSchema = rs.getString("TABLE_SCHEM");
+                String rowCatalog = rs.getString("TABLE_CAT");
+                String qualifier = catalogFilter != null ? (rowCatalog != null ? rowCatalog : rowSchema)
+                        : rowSchema != null ? rowSchema : rowCatalog;
+                if (qualifierFilter != null && qualifier != null && !qualifierFilter.equals(qualifier)) {
+                    continue;
+                }
+                catalog = rowCatalog;
+                foundSchema = rowSchema != null || rowCatalog != null ? rowSchema : schemaFilter;
                 String name = rs.getString("COLUMN_NAME");
                 boolean nullable = rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls;
                 boolean generated = "YES".equalsIgnoreCase(rs.getString("IS_AUTOINCREMENT"))
@@ -142,13 +167,14 @@ public record JdbcTable(String objectType, String quotedName, JdbcColumn keyColu
                 columns.add(new JdbcColumn(name, name, quote(name, quote), rs.getInt("DATA_TYPE"), nullable, generated, hasDefault));
             }
         }
-        return columns;
+        return new TableColumns(columns, catalog, foundSchema);
     }
 
-    private static String primaryKey(DatabaseMetaData meta, String schema, String table, String tableName)
+    private static String primaryKey(DatabaseMetaData meta, @Nullable String catalog, @Nullable String schema,
+                                     String table, String tableName)
             throws SQLException, ConnectorException {
         List<String> keys = new ArrayList<>();
-        try (ResultSet rs = meta.getPrimaryKeys(null, schema, table)) {
+        try (ResultSet rs = meta.getPrimaryKeys(catalog, schema, table)) {
             while (rs.next()) {
                 keys.add(rs.getString("COLUMN_NAME"));
             }

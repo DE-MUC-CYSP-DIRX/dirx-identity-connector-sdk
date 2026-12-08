@@ -28,12 +28,17 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import javax.net.ssl.SSLContext;
 import org.jspecify.annotations.Nullable;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
@@ -54,7 +59,7 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>A client is used by a single connector instance; it is not designed for concurrent use.
  */
-public final class RestClient {
+public final class RestClient implements AutoCloseable {
 
     /** Configuration property selecting the authentication: none, basic, bearer, apikey, oauth2. */
     public static final String PROP_AUTH_TYPE = "authType";
@@ -78,6 +83,7 @@ public final class RestClient {
 
     private final URI baseUri;
     private final HttpClient httpClient;
+    private final boolean ownsHttpClient;
     private final HttpAuthentication authentication;
     private final HttpErrorMapper errorMapper;
     private final Duration requestTimeout;
@@ -86,25 +92,30 @@ public final class RestClient {
     private final Duration retryBackoff;
     private final Duration maxRetryDelay;
 
-    private RestClient(Builder b) {
+    private RestClient(Builder b, HttpClient httpClient, boolean ownsHttpClient, HttpAuthentication authentication) {
         this.baseUri = b.baseUri;
-        this.authentication = b.authentication;
+        this.httpClient = httpClient;
+        this.ownsHttpClient = ownsHttpClient;
+        this.authentication = authentication;
         this.errorMapper = b.errorMapper;
         this.requestTimeout = b.requestTimeout;
         this.defaultHeaders = Map.copyOf(b.defaultHeaders);
         this.maxRetries = b.maxRetries;
         this.retryBackoff = b.retryBackoff;
         this.maxRetryDelay = b.maxRetryDelay;
-        if (b.httpClient != null) {
-            this.httpClient = b.httpClient;
-        } else {
-            HttpClient.Builder hb = HttpClient.newBuilder()
-                    .connectTimeout(b.connectTimeout)
-                    .followRedirects(HttpClient.Redirect.NORMAL);
-            if (b.sslContext != null) {
-                hb.sslContext(b.sslContext);
-            }
-            this.httpClient = hb.build();
+    }
+
+    /**
+     * Closes the underlying {@link HttpClient} (if created by this client) and invalidates any
+     * cached OAuth2 token.
+     */
+    @Override
+    public void close() {
+        if (authentication instanceof OAuth2ClientCredentials oauth) {
+            oauth.invalidate();
+        }
+        if (ownsHttpClient) {
+            httpClient.close();
         }
     }
 
@@ -135,16 +146,20 @@ public final class RestClient {
         ConnectionSettings conn = config.connection();
         String url = conn.urlValue().orElseThrow(() ->
                 new ConnectorException(ErrorCode.CONFIGURATION, "the connection URL is missing"));
-        URI base;
-        try {
-            base = URI.create(url);
-        } catch (IllegalArgumentException e) {
-            throw new ConnectorException(ErrorCode.CONFIGURATION, "invalid connection URL: " + url, e);
+        URI base = parseHttpUri(url, "connection URL");
+        if (conn.ssl() && !"https".equalsIgnoreCase(base.getScheme())) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION,
+                    "SSL is required by connection settings, but URL scheme is not https: " + url);
         }
-        Builder b = builder(base)
-                .connectTimeout(config.getDuration(PROP_CONNECT_TIMEOUT, Duration.ofSeconds(30)))
-                .requestTimeout(config.getDuration(PROP_REQUEST_TIMEOUT, Duration.ofSeconds(60)))
-                .maxRetries(config.getInt(PROP_MAX_RETRIES, 2));
+        Builder b;
+        try {
+            b = builder(base)
+                    .connectTimeout(config.getDuration(PROP_CONNECT_TIMEOUT, Duration.ofSeconds(30)))
+                    .requestTimeout(config.getDuration(PROP_REQUEST_TIMEOUT, Duration.ofSeconds(60)))
+                    .maxRetries(config.getInt(PROP_MAX_RETRIES, 2));
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, e.getMessage(), e);
+        }
         TlsSupport.sslContext(conn).ifPresent(b::sslContext);
 
         String type = config.get(PROP_AUTH_TYPE)
@@ -161,8 +176,15 @@ public final class RestClient {
                     config.get(PROP_API_KEY_HEADER).orElse("X-API-Key"),
                     config.getSecret("apiKey").orElseThrow(() -> missing("apiKey"))));
             case "oauth2" -> {
-                String tokenUrl = config.require(PROP_TOKEN_URL);
-                OAuth2ClientCredentials.Builder ob = OAuth2ClientCredentials.builder(URI.create(tokenUrl),
+                String tokenUrl = config.get(PROP_TOKEN_URL).filter(s -> !s.isBlank())
+                        .orElseThrow(() -> missing(PROP_TOKEN_URL));
+                URI tokenUri = parseHttpUri(tokenUrl, PROP_TOKEN_URL);
+                if (conn.ssl() && !"https".equalsIgnoreCase(tokenUri.getScheme())) {
+                    throw new ConnectorException(ErrorCode.CONFIGURATION,
+                            "SSL is required by connection settings, but " + PROP_TOKEN_URL
+                                    + " scheme is not https: " + tokenUrl);
+                }
+                OAuth2ClientCredentials.Builder ob = OAuth2ClientCredentials.builder(tokenUri,
                                 conn.userValue().orElseThrow(() -> missing("connection user (client id)")),
                                 conn.passwordValue().orElseThrow(() -> missing("connection password (client secret)")))
                         .credentialsInBody(config.getBoolean(PROP_CLIENT_CREDENTIALS_IN_BODY, false));
@@ -173,6 +195,22 @@ public final class RestClient {
                     "unknown " + PROP_AUTH_TYPE + " '" + type + "'; expected none, basic, bearer, apikey or oauth2");
         }
         return b;
+    }
+
+    private static URI parseHttpUri(String raw, String label) throws ConnectorException {
+        URI uri;
+        try {
+            uri = URI.create(raw);
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, "invalid " + label + ": " + raw, e);
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null || uri.getHost() == null
+                || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION,
+                    "invalid " + label + " (must be an http or https URI): " + raw);
+        }
+        return uri;
     }
 
     private static ConnectorException missing(String what) {
@@ -195,7 +233,7 @@ public final class RestClient {
      * @return the URI
      */
     public URI resolve(String path) {
-        if (path.startsWith("http://") || path.startsWith("https://")) {
+        if (path.regionMatches(true, 0, "http://", 0, 7) || path.regionMatches(true, 0, "https://", 0, 8)) {
             return URI.create(path);
         }
         String base = baseUri.toString();
@@ -227,7 +265,7 @@ public final class RestClient {
             try {
                 response = execute(request, uri);
             } catch (RetryableConnectorException e) {
-                if (attempt < maxRetries && IDEMPOTENT.contains(request.method())) {
+                if (attempt < maxRetries && isIdempotent(request.method())) {
                     sleep(backoff(attempt++, Optional.empty()));
                     continue;
                 }
@@ -241,8 +279,8 @@ public final class RestClient {
                 reauthenticated = true;
                 continue;
             }
-            boolean retryable = status == 429 || status == 503
-                    || (RETRY_STATUS.contains(status) && IDEMPOTENT.contains(request.method()));
+            boolean retryable = status == 429
+                    || (RETRY_STATUS.contains(status) && isIdempotent(request.method()));
             if (retryable && attempt < maxRetries) {
                 sleep(backoff(attempt++, response.header("Retry-After")));
                 continue;
@@ -323,10 +361,48 @@ public final class RestClient {
         }
     }
 
-    private URI uriOf(RestRequest request) {
+    private URI uriOf(RestRequest request) throws ConnectorException {
         String q = request.encodedQuery();
         String path = request.path();
-        return resolve(q.isEmpty() ? path : path + (path.contains("?") ? "&" : "?") + q);
+        URI uri;
+        try {
+            uri = resolve(q.isEmpty() ? path : path + (path.contains("?") ? "&" : "?") + q);
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, "invalid request path: " + path, e);
+        }
+        if (!sameOrigin(baseUri, uri)) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST,
+                    "request URI origin does not match base URI: " + uri.getScheme() + "://" + uri.getRawAuthority());
+        }
+        return uri;
+    }
+
+    private static boolean sameOrigin(URI a, URI b) {
+        return equalsIgnoreCase(a.getScheme(), b.getScheme())
+                && equalsIgnoreCase(a.getHost(), b.getHost())
+                && effectivePort(a) == effectivePort(b);
+    }
+
+    private static int effectivePort(URI uri) {
+        if (uri.getPort() != -1) {
+            return uri.getPort();
+        }
+        String scheme = uri.getScheme();
+        if ("https".equalsIgnoreCase(scheme)) {
+            return 443;
+        }
+        if ("http".equalsIgnoreCase(scheme)) {
+            return 80;
+        }
+        return -1;
+    }
+
+    private static boolean equalsIgnoreCase(@Nullable String a, @Nullable String b) {
+        return a != null && a.equalsIgnoreCase(b);
+    }
+
+    private static boolean isIdempotent(String method) {
+        return IDEMPOTENT.contains(method.toUpperCase(Locale.ROOT));
     }
 
     private RestResponse execute(RestRequest request, URI uri) throws ConnectorException {
@@ -362,15 +438,35 @@ public final class RestClient {
     }
 
     private Duration backoff(int attempt, Optional<String> retryAfter) {
-        Duration d = retryAfter.flatMap(RestClient::parseRetryAfter)
-                .orElse(retryBackoff.multipliedBy(1L << Math.min(attempt, 16)));
+        Optional<Duration> headerDelay = retryAfter.flatMap(RestClient::parseRetryAfter);
+        Duration d;
+        if (headerDelay.isPresent()) {
+            d = headerDelay.get();
+        } else {
+            Duration base = retryBackoff.multipliedBy(1L << Math.min(attempt, 16));
+            long millis = base.toMillis();
+            if (millis > 0) {
+                long jitter = ThreadLocalRandom.current().nextLong(millis / 2, millis + 1);
+                d = Duration.ofMillis(jitter);
+            } else {
+                d = base;
+            }
+        }
         return d.compareTo(maxRetryDelay) > 0 ? maxRetryDelay : d;
     }
 
-    private static Optional<Duration> parseRetryAfter(String value) {
+    static Optional<Duration> parseRetryAfter(String value) {
+        String trimmed = value.trim();
         try {
-            return Optional.of(Duration.ofSeconds(Math.max(0, Long.parseLong(value.trim()))));
-        } catch (NumberFormatException e) {
+            return Optional.of(Duration.ofSeconds(Math.max(0, Long.parseLong(trimmed))));
+        } catch (NumberFormatException ignored) {
+            // Fall through to RFC 9110 HTTP-date format
+        }
+        try {
+            Instant target = ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+            Duration delay = Duration.between(Instant.now(), target);
+            return Optional.of(delay.isNegative() ? Duration.ZERO : delay);
+        } catch (DateTimeParseException e) {
             return Optional.empty();
         }
     }
@@ -441,7 +537,8 @@ public final class RestClient {
         }
 
         /**
-         * Uses an externally created HTTP client. Connect timeout and SSL context are then ignored.
+         * Uses an externally created HTTP client with redirects disabled. Connect timeout and SSL context
+         * are then ignored.
          *
          * @param value the client
          * @return this builder
@@ -454,22 +551,30 @@ public final class RestClient {
         /**
          * Sets the connect timeout.
          *
-         * @param value the timeout
+         * @param value the timeout (must be positive)
          * @return this builder
          */
         public Builder connectTimeout(Duration value) {
-            this.connectTimeout = Objects.requireNonNull(value, "connectTimeout");
+            Objects.requireNonNull(value, "connectTimeout");
+            if (value.isZero() || value.isNegative()) {
+                throw new IllegalArgumentException("connectTimeout must be positive");
+            }
+            this.connectTimeout = value;
             return this;
         }
 
         /**
          * Sets the request timeout.
          *
-         * @param value the timeout
+         * @param value the timeout (must be positive)
          * @return this builder
          */
         public Builder requestTimeout(Duration value) {
-            this.requestTimeout = Objects.requireNonNull(value, "requestTimeout");
+            Objects.requireNonNull(value, "requestTimeout");
+            if (value.isZero() || value.isNegative()) {
+                throw new IllegalArgumentException("requestTimeout must be positive");
+            }
+            this.requestTimeout = value;
             return this;
         }
 
@@ -497,8 +602,8 @@ public final class RestClient {
         }
 
         /**
-         * Sets the maximum number of retries of throttled ({@code 429}), unavailable
-         * ({@code 503}) or, for idempotent methods, failed requests. Default 2.
+         * Sets the maximum number of retries of throttled ({@code 429}) requests, or of
+         * unavailable ({@code 503}) and failed requests for idempotent methods. Default 2.
          *
          * @param value the number of retries, 0 to disable
          * @return this builder
@@ -538,21 +643,28 @@ public final class RestClient {
          * Builds the client.
          *
          * @return the client
+         * @throws IllegalArgumentException if the supplied client follows redirects
          */
         public RestClient build() {
-            if (oauth2 != null) {
-                if (httpClient == null) {
-                    HttpClient.Builder hb = HttpClient.newBuilder().connectTimeout(connectTimeout)
-                            .followRedirects(HttpClient.Redirect.NORMAL);
-                    if (sslContext != null) {
-                        hb.sslContext(sslContext);
-                    }
-                    httpClient = hb.build();
-                }
-                authentication = oauth2.httpClient(httpClient).timeout(requestTimeout).build();
-                oauth2 = null;
+            boolean ownsClient = httpClient == null;
+            HttpClient client = httpClient;
+            if (client != null && client.followRedirects() != HttpClient.Redirect.NEVER) {
+                throw new IllegalArgumentException("httpClient must not follow redirects");
             }
-            return new RestClient(this);
+            if (client == null) {
+                HttpClient.Builder hb = HttpClient.newBuilder()
+                        .connectTimeout(connectTimeout)
+                        .followRedirects(HttpClient.Redirect.NEVER);
+                if (sslContext != null) {
+                    hb.sslContext(sslContext);
+                }
+                client = hb.build();
+            }
+            HttpAuthentication auth = authentication;
+            if (oauth2 != null) {
+                auth = oauth2.httpClient(client).timeout(requestTimeout).build();
+            }
+            return new RestClient(this, client, ownsClient, auth);
         }
     }
 }

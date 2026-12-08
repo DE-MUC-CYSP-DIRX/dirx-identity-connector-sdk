@@ -51,6 +51,12 @@ class FilterEvaluatorTest {
         assertFalse(FilterEvaluator.matches(Filters.contains("cn", "xyz"), user));
         assertFalse(FilterEvaluator.matches(new SearchFilter.Substring("cn", "john", java.util.List.of(), "ohn"),
                 user));
+        // \u0130 lowercases in Locale.ROOT to "i\u0307" (length 2); ensure pos advances by needle.length()
+        ConnectorObject unicodeObj = ConnectorObject.builder("user", Identifier.of("2"))
+                .attribute("cn", "a\u0130")
+                .build();
+        assertFalse(FilterEvaluator.matches(
+                new SearchFilter.Substring("cn", null, java.util.List.of("\u0130"), "\u0307"), unicodeObj));
         assertTrue(FilterEvaluator.matches(Filters.ge("age", "9"), user));
         assertFalse(FilterEvaluator.matches(Filters.le("age", "9"), user));
         assertTrue(FilterEvaluator.matches(Filters.le("cn", "K"), user));

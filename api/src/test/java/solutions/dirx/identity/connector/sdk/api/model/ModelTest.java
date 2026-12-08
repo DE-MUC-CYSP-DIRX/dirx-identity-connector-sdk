@@ -43,10 +43,12 @@ class ModelTest {
 
     @Test
     void attributeComparesBinaryValuesByContent() {
-        assertEquals(Attribute.of("b", (Object) new byte[] {1, 2}), Attribute.of("b", (Object) new byte[] {1, 2}));
-        assertEquals(Attribute.of("b", (Object) new byte[] {1, 2}).hashCode(),
-                Attribute.of("b", (Object) new byte[] {1, 2}).hashCode());
-        assertNotEquals(Attribute.of("b", (Object) new byte[] {1, 2}), Attribute.of("b", (Object) new byte[] {1, 3}));
+        byte[] raw = {1, 2};
+        Attribute a = Attribute.of("b", (Object) raw);
+        raw[0] = 9;
+        assertEquals(Attribute.of("b", (Object) new byte[] {1, 2}), a);
+        assertEquals(Attribute.of("b", (Object) new byte[] {1, 2}).hashCode(), a.hashCode());
+        assertNotEquals(a, Attribute.of("b", (Object) new byte[] {1, 3}));
     }
 
     @Test
@@ -60,6 +62,24 @@ class ModelTest {
         s.clear();
         assertTrue(s.isCleared());
         assertThrows(IllegalStateException.class, s::reveal);
+        SecretValue s2 = SecretValue.of("other");
+        assertFalse(s.equals(s2));
+        s2.clear();
+        assertEquals(s, s2);
+    }
+
+    @Test
+    void secretValueEqualsIsSafeUnderConcurrentClear() throws InterruptedException {
+        for (int i = 0; i < 200; i++) {
+            SecretValue a = SecretValue.of("secret-" + i);
+            SecretValue b = SecretValue.of("secret-" + i);
+            Thread clearer = new Thread(a::clear);
+            clearer.start();
+            // Must never throw IllegalStateException even if clear() races with equals()
+            a.equals(b);
+            b.equals(a);
+            clearer.join();
+        }
     }
 
     @Test
@@ -88,6 +108,17 @@ class ModelTest {
         assertEquals(Modification.Operation.DELETE, m.operation());
         assertTrue(m.values().isEmpty());
         assertTrue(Modification.replace("pw", SecretValue.of("x")).hasName("PW"));
+        assertTrue(Modification.add("a", (Object[]) null).values().isEmpty());
+        assertTrue(Modification.replace("a", (Object[]) null).values().isEmpty());
+        assertTrue(Modification.delete("a", (Object[]) null).values().isEmpty());
+
+        byte[] raw = {1, 2, 3};
+        Modification m1 = Modification.add("cert", (Object) raw);
+        raw[0] = 9;
+        Modification m2 = Modification.add("cert", (Object) new byte[] {1, 2, 3});
+        assertEquals(m1, m2);
+        assertEquals(m1.hashCode(), m2.hashCode());
+        assertTrue(m1.toString().contains("<3 bytes>"));
     }
 
     @Test

@@ -20,6 +20,7 @@ package solutions.dirx.identity.connector.sdk.rest;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.ErrorCode;
@@ -43,10 +44,13 @@ public final class PageCookies {
     /**
      * Encodes an offset.
      *
-     * @param offset the offset of the next page
+     * @param offset the offset of the next page, must not be negative
      * @return the cookie
      */
     public static String ofOffset(long offset) {
+        if (offset < 0) {
+            throw new IllegalArgumentException("offset must not be negative: " + offset);
+        }
         return encode(OFFSET + offset);
     }
 
@@ -63,20 +67,26 @@ public final class PageCookies {
             return initialOffset;
         }
         String s = decode(cookie, OFFSET);
+        long parsed;
         try {
-            return Long.parseLong(s);
+            parsed = Long.parseLong(s);
         } catch (NumberFormatException e) {
             throw invalid(cookie);
         }
+        if (parsed < 0) {
+            throw invalid(cookie);
+        }
+        return parsed;
     }
 
     /**
      * Encodes a continuation token or next link.
      *
-     * @param token the token
+     * @param token the token, not {@code null}
      * @return the cookie
      */
     public static String ofToken(String token) {
+        Objects.requireNonNull(token, "token");
         return encode(TOKEN + token);
     }
 

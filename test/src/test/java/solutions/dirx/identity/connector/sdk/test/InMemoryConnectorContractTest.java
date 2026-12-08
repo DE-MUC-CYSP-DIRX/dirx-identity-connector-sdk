@@ -66,4 +66,14 @@ class InMemoryConnectorContractTest extends ConnectorContractTests {
     protected SearchFilter filterMatching(CreateRequest request) {
         return Filters.eq("mail", request.attribute("mail").orElseThrow().firstString().orElseThrow());
     }
+
+    @Override
+    protected CreateRequest nonMatchingObject(CreateRequest request, SearchFilter filter, String suffix) {
+        return newObject(suffix);
+    }
+
+    @Override
+    protected boolean supportsPaging() {
+        return true;
+    }
 }

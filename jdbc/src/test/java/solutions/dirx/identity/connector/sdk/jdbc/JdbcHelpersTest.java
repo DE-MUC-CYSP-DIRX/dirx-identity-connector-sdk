@@ -26,6 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -86,6 +89,169 @@ class JdbcHelpersTest {
         ConnectorException e = assertThrows(ConnectorException.class, () -> connector.create(
                 new CreateRequest("Account", Identifier.of("a2"), List.of(Attribute.of("AGE", "old")))));
         assertEquals(ErrorCode.SCHEMA_VIOLATION, e.getErrorCode());
+
+        connector.create(new CreateRequest("Account", Identifier.of("a3"), List.of(Attribute.of("ACTIVE", " true "))));
+        assertEquals(Boolean.TRUE, read("Account", "a3").attribute("ACTIVE").orElseThrow().first().orElseThrow());
+    }
+
+    @Test
+    void valueSpecificDeleteRequiresMatchingValue() throws ConnectorException {
+        connector.create(new CreateRequest("Account", Identifier.of("u1"),
+                List.of(Attribute.of("GIVENNAME", "Alice"))));
+
+        connector.update(new UpdateRequest("Account", Identifier.of("u1"),
+                List.of(Modification.add("GIVENNAME"))));
+        assertEquals("Alice", read("Account", "u1").firstString("GIVENNAME").orElseThrow());
+
+        ConnectorException rejected = assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"),
+                        List.of(Modification.delete("GIVENNAME", "Bob"), Modification.replace("AGE", 42)))));
+        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, rejected.getErrorCode());
+        assertEquals("Alice", read("Account", "u1").firstString("GIVENNAME").orElseThrow());
+        assertTrue(read("Account", "u1").firstString("AGE").isEmpty());
+
+        connector.update(new UpdateRequest("Account", Identifier.of("u1"),
+                List.of(Modification.delete("GIVENNAME", "Alice"), Modification.replace("AGE", 42))));
+        assertTrue(read("Account", "u1").firstString("GIVENNAME").isEmpty());
+        assertEquals("42", read("Account", "u1").firstString("AGE").orElseThrow());
+        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"), List.of(Modification.delete("GIVENNAME", "Alice")))))
+                .getErrorCode());
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("missing"), List.of(Modification.delete("GIVENNAME", "Alice")))))
+                .getErrorCode());
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"), List.of(Modification.delete("GIVENNAME", "a", "b")))))
+                .getErrorCode());
+
+        connector.update(new UpdateRequest("Account", Identifier.of("u1"),
+                List.of(Modification.replace("GIVENNAME", "Alice"), Modification.delete("GIVENNAME", "Alice"))));
+        assertTrue(read("Account", "u1").firstString("GIVENNAME").isEmpty());
+        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"),
+                        List.of(Modification.replace("GIVENNAME", "Alice"), Modification.delete("GIVENNAME", "Bob")))))
+                .getErrorCode());
+        connector.update(new UpdateRequest("Account", Identifier.of("u1"),
+                List.of(Modification.replace("GIVENNAME", "Alice"), Modification.delete("GIVENNAME"))));
+        assertTrue(read("Account", "u1").firstString("GIVENNAME").isEmpty());
+    }
+
+    @Test
+    void rejectsNegativeQueryTimeoutAndNullObjectType() {
+        JdbcConnector bad = new JdbcConnector();
+        ConnectorException timeout = assertThrows(ConnectorException.class, () -> bad.init(ConnectorContext.of("t",
+                TestDatabase.configuration(TestDatabase.create())
+                        .property(JdbcConnector.PROP_QUERY_TIMEOUT, "-1").build())));
+        assertEquals(ErrorCode.CONFIGURATION, timeout.getErrorCode());
+
+        ConnectorException nullType = assertThrows(ConnectorException.class, () -> connector.table(null));
+        assertEquals(ErrorCode.INVALID_REQUEST, nullType.getErrorCode());
+    }
+
+    @Test
+    void schemaWildcardDoesNotPullColumnsFromOtherSchemas() throws Exception {
+        String url = TestDatabase.create();
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection(url, "sa", "");
+             java.sql.Statement st = c.createStatement()) {
+            st.execute("CREATE SCHEMA APP_1");
+            st.execute("CREATE SCHEMA APPX1");
+            st.execute("CREATE TABLE APP_1.ITEMS (ID VARCHAR(16) PRIMARY KEY, NAME VARCHAR(32))");
+            st.execute("CREATE TABLE APPX1.ITEMS (ID VARCHAR(16) PRIMARY KEY, EXTRA VARCHAR(32))");
+            JdbcTable table = JdbcTable.load(c, "Item", "APP_1.ITEMS", "ID");
+            assertEquals(List.of("ID", "NAME"),
+                    table.columns().values().stream().map(JdbcColumn::attributeName).toList());
+        }
+    }
+
+    @Test
+    void catalogQualifiedMetadataUsesCatalogForPrimaryKey() throws Exception {
+        String url = TestDatabase.create();
+        try (Connection connection = java.sql.DriverManager.getConnection(url, "sa", "")) {
+            List<String> keyArguments = new ArrayList<>();
+            Connection catalogConnection = metadataConnection(connection, null, "MYDB", keyArguments);
+            JdbcTable table = JdbcTable.load(catalogConnection, "Account", "MYDB.ACCOUNTS", null);
+            assertEquals("ID", table.keyColumn().columnName());
+            assertEquals(List.of("MYDB", "<null>", "ACCOUNTS"), keyArguments);
+
+            List<String> bothArguments = new ArrayList<>();
+            Connection both = metadataConnection(connection, "PUBLIC", "MYDB", bothArguments);
+            assertEquals("ID", JdbcTable.load(both, "Account", "MYDB.ACCOUNTS", null).keyColumn().columnName());
+            assertEquals(List.of("MYDB", "PUBLIC", "ACCOUNTS"), bothArguments);
+            Connection wrongCatalog = metadataConnection(connection, null, "OTHER", new ArrayList<>());
+            assertEquals(ErrorCode.CONFIGURATION, assertThrows(ConnectorException.class,
+                    () -> JdbcTable.load(wrongCatalog, "Account", "MYDB.ACCOUNTS", "ID")).getErrorCode());
+            Connection wrongSchema = metadataConnection(connection, "OTHER", null, new ArrayList<>());
+            assertEquals(ErrorCode.CONFIGURATION, assertThrows(ConnectorException.class,
+                    () -> JdbcTable.load(wrongSchema, "Account", "MYDB.ACCOUNTS", "ID")).getErrorCode());
+            Connection noQualifier = metadataConnection(connection, null, null, new ArrayList<>());
+            assertEquals("ID", JdbcTable.load(noQualifier, "Account", "MYDB.ACCOUNTS", "ID")
+                    .keyColumn().columnName());
+        }
+    }
+
+    private static Connection metadataConnection(Connection connection, String schema, String catalog,
+                                                 List<String> keyArguments) throws Exception {
+        DatabaseMetaData metadata = connection.getMetaData();
+        DatabaseMetaData wrappedMetadata = (DatabaseMetaData) java.lang.reflect.Proxy.newProxyInstance(
+                JdbcHelpersTest.class.getClassLoader(), new Class<?>[] {DatabaseMetaData.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("getColumns")) {
+                        if (args[0] == null && "MYDB".equals(catalog)) {
+                            return metadata.getColumns(null, "PUBLIC", "NONEXISTENT", null);
+                        }
+                        ResultSet rows = metadata.getColumns(null, "PUBLIC", (String) args[2], null);
+                        return java.lang.reflect.Proxy.newProxyInstance(JdbcHelpersTest.class.getClassLoader(),
+                                new Class<?>[] {ResultSet.class}, (p, m, a) -> {
+                                    if (m.getName().equals("getString") && a[0] instanceof String label) {
+                                        if (label.equals("TABLE_SCHEM")) {
+                                            return schema;
+                                        }
+                                        if (label.equals("TABLE_CAT")) {
+                                            return catalog;
+                                        }
+                                    }
+                                    return invoke(rows, m, a);
+                                });
+                    }
+                    if (method.getName().equals("getPrimaryKeys")) {
+                        for (Object arg : args) {
+                            keyArguments.add(arg == null ? "<null>" : arg.toString());
+                        }
+                        return metadata.getPrimaryKeys(null, "PUBLIC", (String) args[2]);
+                    }
+                    return invoke(metadata, method, args);
+                });
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance(JdbcHelpersTest.class.getClassLoader(),
+                new Class<?>[] {Connection.class}, (proxy, method, args) ->
+                        method.getName().equals("getMetaData") ? wrappedMetadata : invoke(connection, method, args));
+    }
+
+    private static Object invoke(Object target, java.lang.reflect.Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw e.getCause();
+        }
+    }
+
+    @Test
+    void jdbcConnectorIsDiscoverableInJpmsModuleLayer() throws Exception {
+        java.nio.file.Path[] modulePaths = {
+                java.nio.file.Path.of(solutions.dirx.identity.connector.sdk.api.Connector.class.getProtectionDomain().getCodeSource().getLocation().toURI()),
+                java.nio.file.Path.of(JdbcConnector.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+        };
+        java.lang.module.ModuleFinder finder = java.lang.module.ModuleFinder.of(modulePaths);
+        java.lang.module.Configuration cf = ModuleLayer.boot().configuration().resolveAndBind(
+                finder, java.lang.module.ModuleFinder.of(),
+                java.util.Set.of("solutions.dirx.identity.connector.sdk.api",
+                        "solutions.dirx.identity.connector.sdk.jdbc"));
+        ModuleLayer layer = ModuleLayer.boot().defineModulesWithOneLoader(
+                cf, ClassLoader.getPlatformClassLoader());
+        Class<?> api = layer.findLoader("solutions.dirx.identity.connector.sdk.api")
+                .loadClass(solutions.dirx.identity.connector.sdk.api.Connector.class.getName());
+        List<String> providers = java.util.ServiceLoader.load(layer, api).stream()
+                .map(p -> p.type().getName())
+                .toList();
+        assertTrue(providers.contains(JdbcConnector.class.getName()));
     }
 
     @Test
