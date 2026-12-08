@@ -74,8 +74,8 @@ import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
  * {@code OFFSET ... ROWS FETCH NEXT ... ROWS ONLY} (SQL:2008) ordered by the key column.
  *
  * <p>Modifications: {@code REPLACE} and {@code ADD} set the column, {@code DELETE} and
- * {@code REPLACE} without values set it to {@code NULL}. Replacing the key column renames the
- * object.
+ * {@code REPLACE} without values set it to {@code NULL}. A value-specific {@code DELETE}
+ * clears the column only if the value matches. Replacing the key column renames the object.
  *
  * <p>Configuration (besides the connection URL, which is the JDBC URL, user and password):
  * <table>
@@ -436,6 +436,7 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
     public UpdateResult update(UpdateRequest request) throws ConnectorException {
         JdbcTable table = table(request.objectType());
         Map<JdbcColumn, @Nullable Object> updates = new LinkedHashMap<>();
+        List<SqlFragment> conditions = new ArrayList<>();
         for (Modification m : request.modifications()) {
             JdbcColumn column = table.column(m.attributeName());
             switch (m.operation()) {
@@ -459,9 +460,14 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
                         throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, "the key column cannot be removed");
                     }
                     if (!m.values().isEmpty()) {
-                        throw new ConnectorException(ErrorCode.INVALID_REQUEST,
-                                "value-specific DELETE is not supported for single-valued column '"
-                                        + column.attributeName() + "'");
+                        Object value = JdbcValues.toParameter(single(m.attributeName(), m.values()), column);
+                        if (updates.containsKey(column)) {
+                            Object previous = updates.get(column);
+                            conditions.add(previous == null ? SqlFragment.of("1 = 0")
+                                    : SqlFragment.of("COALESCE(?, " + column.quotedName() + ") = ?", previous, value));
+                        } else {
+                            conditions.add(SqlFragment.of(column.quotedName() + " = ?", value));
+                        }
                     }
                     updates.put(column, null);
                 }
@@ -496,7 +502,22 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
         }
         sql.append(" WHERE ").append(table.keyColumn().quotedName()).append(" = ?");
         params.add(key);
+        for (SqlFragment condition : conditions) {
+            sql.append(" AND ").append(condition.sql());
+            params.addAll(condition.parameters());
+        }
         if (execute(context, new SqlFragment(sql.toString(), params)) == 0) {
+            if (!conditions.isEmpty()) {
+                SqlFragment exists = SqlFragment.of("SELECT 1 FROM " + table.quotedName() + " WHERE "
+                        + table.keyColumn().quotedName() + " = ?", key);
+                try (PreparedStatement ps = prepare(exists.sql(), exists.parameters()); ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        throw new ConnectorException(ErrorCode.NO_SUCH_ATTRIBUTE, "value to delete was not found");
+                    }
+                } catch (SQLException e) {
+                    throw failure(context, e);
+                }
+            }
             throw notFound(request.identifier());
         }
         Object newKey = updates.get(table.keyColumn());

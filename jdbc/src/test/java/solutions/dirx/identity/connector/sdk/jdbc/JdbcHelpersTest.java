@@ -92,7 +92,7 @@ class JdbcHelpersTest {
     }
 
     @Test
-    void emptyAddIsNoOpAndValueSpecificDeleteIsRejected() throws ConnectorException {
+    void valueSpecificDeleteRequiresMatchingValue() throws ConnectorException {
         connector.create(new CreateRequest("Account", Identifier.of("u1"),
                 List.of(Attribute.of("GIVENNAME", "Alice"))));
 
@@ -102,12 +102,34 @@ class JdbcHelpersTest {
 
         ConnectorException rejected = assertThrows(ConnectorException.class, () -> connector.update(
                 new UpdateRequest("Account", Identifier.of("u1"),
-                        List.of(Modification.delete("GIVENNAME", "Bob")))));
-        assertEquals(ErrorCode.INVALID_REQUEST, rejected.getErrorCode());
+                        List.of(Modification.delete("GIVENNAME", "Bob"), Modification.replace("AGE", 42)))));
+        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, rejected.getErrorCode());
         assertEquals("Alice", read("Account", "u1").firstString("GIVENNAME").orElseThrow());
+        assertTrue(read("Account", "u1").firstString("AGE").isEmpty());
 
         connector.update(new UpdateRequest("Account", Identifier.of("u1"),
-                List.of(Modification.delete("GIVENNAME"))));
+                List.of(Modification.delete("GIVENNAME", "Alice"), Modification.replace("AGE", 42))));
+        assertTrue(read("Account", "u1").firstString("GIVENNAME").isEmpty());
+        assertEquals("42", read("Account", "u1").firstString("AGE").orElseThrow());
+        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"), List.of(Modification.delete("GIVENNAME", "Alice")))))
+                .getErrorCode());
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("missing"), List.of(Modification.delete("GIVENNAME", "Alice")))))
+                .getErrorCode());
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"), List.of(Modification.delete("GIVENNAME", "a", "b")))))
+                .getErrorCode());
+
+        connector.update(new UpdateRequest("Account", Identifier.of("u1"),
+                List.of(Modification.replace("GIVENNAME", "Alice"), Modification.delete("GIVENNAME", "Alice"))));
+        assertTrue(read("Account", "u1").firstString("GIVENNAME").isEmpty());
+        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"),
+                        List.of(Modification.replace("GIVENNAME", "Alice"), Modification.delete("GIVENNAME", "Bob")))))
+                .getErrorCode());
+        connector.update(new UpdateRequest("Account", Identifier.of("u1"),
+                List.of(Modification.replace("GIVENNAME", "Alice"), Modification.delete("GIVENNAME"))));
         assertTrue(read("Account", "u1").firstString("GIVENNAME").isEmpty());
     }
 
