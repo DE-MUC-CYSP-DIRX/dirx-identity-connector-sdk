@@ -69,6 +69,9 @@ public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCl
         this.scope = b.scope;
         this.credentialsInBody = b.credentialsInBody;
         this.extraParameters = Map.copyOf(b.extraParameters);
+        if (b.httpClient != null && b.httpClient.followRedirects() != HttpClient.Redirect.NEVER) {
+            throw new IllegalArgumentException("httpClient must not follow redirects");
+        }
         this.ownsHttpClient = b.httpClient == null;
         this.httpClient = b.httpClient != null ? b.httpClient : HttpClient.newHttpClient();
         this.timeout = b.timeout;
@@ -246,6 +249,7 @@ public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCl
 
         /**
          * Sets the HTTP client used for token requests, e.g. to share TLS settings.
+         * The client must not follow redirects.
          *
          * @param value the client
          * @return this builder
@@ -281,6 +285,7 @@ public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCl
          * Builds the authentication.
          *
          * @return the authentication
+         * @throws IllegalArgumentException if the supplied client follows redirects
          */
         public OAuth2ClientCredentials build() {
             return new OAuth2ClientCredentials(this);

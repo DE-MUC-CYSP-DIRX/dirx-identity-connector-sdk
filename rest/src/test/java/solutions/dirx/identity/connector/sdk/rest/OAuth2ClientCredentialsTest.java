@@ -22,10 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.net.http.HttpClient;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -128,6 +130,26 @@ class OAuth2ClientCredentialsTest {
         assertThrows(IllegalArgumentException.class, () ->
                 OAuth2ClientCredentials.builder(server.uri("/token"), "client", SecretValue.of("secret"))
                         .parameter("grant_type", "password"));
+    }
+
+    @Test
+    void suppliedTokenClientMustNotFollowRedirects() throws Exception {
+        for (HttpClient.Redirect policy : List.of(HttpClient.Redirect.NORMAL, HttpClient.Redirect.ALWAYS)) {
+            try (HttpClient client = HttpClient.newBuilder().followRedirects(policy).build()) {
+                assertThrows(IllegalArgumentException.class, () ->
+                        OAuth2ClientCredentials.builder(server.uri("/token"), "client", SecretValue.of("secret"))
+                                .credentialsInBody(true).httpClient(client).build());
+            }
+        }
+        server.on("/token", Reply.of(200, "{\"access_token\":\"token\"}"));
+        server.on("/api/me", Reply.of(200, "{}"));
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+             var auth = OAuth2ClientCredentials.builder(server.uri("/token"), "client", SecretValue.of("secret"))
+                     .credentialsInBody(true).httpClient(client).build();
+             var rest = RestClient.builder(server.uri("/api")).authentication(auth).build()) {
+            rest.getJson("me");
+            assertEquals(1, server.requests("/token").size());
+        }
     }
 
     @Test
