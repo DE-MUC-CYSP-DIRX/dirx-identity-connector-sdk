@@ -176,8 +176,9 @@ public class ExampleConnector implements Connector, CreateOp, UpdateOp, DeleteOp
                 return SearchResult.done();
             }
         }
-        return ids.size() < pageSize ? SearchResult.done()
-                : SearchResult.nextPage(Integer.toString(offset + ids.size()));
+        long next = (long) offset + ids.size();
+        return ids.size() < pageSize || next > Integer.MAX_VALUE ? SearchResult.done()
+                : SearchResult.nextPage(Long.toString(next));
     }
 
     private ExampleClient client() throws ConnectorException {
@@ -195,8 +196,15 @@ public class ExampleConnector implements Connector, CreateOp, UpdateOp, DeleteOp
     }
 
     private static int offset(String cookie) throws ConnectorException {
+        if (cookie == null || cookie.isEmpty()) {
+            return 0;
+        }
         try {
-            return cookie == null || cookie.isEmpty() ? 0 : Integer.parseInt(cookie);
+            int value = Integer.parseInt(cookie);
+            if (value < 0) {
+                throw new ConnectorException(ErrorCode.INVALID_REQUEST, "Invalid page cookie: " + cookie);
+            }
+            return value;
         } catch (NumberFormatException e) {
             throw new ConnectorException(ErrorCode.INVALID_REQUEST, "Invalid page cookie: " + cookie, e);
         }

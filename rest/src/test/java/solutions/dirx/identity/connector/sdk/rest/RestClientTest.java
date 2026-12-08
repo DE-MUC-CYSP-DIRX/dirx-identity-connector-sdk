@@ -216,5 +216,62 @@ class RestClientTest {
                         .property(RestClient.PROP_AUTH_TYPE, "kerberos").build()));
         assertEquals(ErrorCode.CONFIGURATION, e.getErrorCode());
         assertTrue(e.getMessage().contains("kerberos"));
+
+        // SEC-05: ssl=true with http:// URL must be rejected
+        e = assertThrows(ConnectorException.class, () -> RestClient.fromConfiguration(
+                MapConnectorConfiguration.builder()
+                        .connection(ConnectionSettings.builder().url("http://h").ssl(true).build())
+                        .build()));
+        assertEquals(ErrorCode.CONFIGURATION, e.getErrorCode());
+
+        // REST-02: invalid tokenUrl and negative maxRetries map to CONFIGURATION
+        e = assertThrows(ConnectorException.class, () -> RestClient.fromConfiguration(
+                MapConnectorConfiguration.builder()
+                        .connection(ConnectionSettings.builder().url("https://h").user("u")
+                                .password(SecretValue.of("p")).build())
+                        .property(RestClient.PROP_AUTH_TYPE, "oauth2")
+                        .property(RestClient.PROP_TOKEN_URL, "not a valid uri")
+                        .build()));
+        assertEquals(ErrorCode.CONFIGURATION, e.getErrorCode());
+
+        e = assertThrows(ConnectorException.class, () -> RestClient.fromConfiguration(
+                MapConnectorConfiguration.builder()
+                        .connection(ConnectionSettings.builder().url("https://h").build())
+                        .property(RestClient.PROP_MAX_RETRIES, "-1")
+                        .build()));
+        assertEquals(ErrorCode.CONFIGURATION, e.getErrorCode());
+    }
+
+    @Test
+    void rejectsCrossOriginAbsoluteUrl() {
+        try (RestClient c = client().authentication(HttpAuthentication.bearer(SecretValue.of("secret"))).build()) {
+            ConnectorException e = assertThrows(ConnectorException.class,
+                    () -> c.getJson("https://evil.example/steal"));
+            assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
+            assertTrue(server.requests().isEmpty());
+        }
+    }
+
+    @Test
+    void doesNotRetryPostOnServiceUnavailable() {
+        server.on("/api/users", Reply.of(503, ""));
+        try (RestClient c = client().maxRetries(2).build()) {
+            assertThrows(RetryableConnectorException.class, () -> c.postJson("users", Json.object()));
+            assertEquals(1, server.requests().size());
+        }
+    }
+
+    @Test
+    void parsesHttpDateRetryAfter() {
+        assertTrue(RestClient.parseRetryAfter("0").isPresent());
+        assertEquals(Duration.ZERO, RestClient.parseRetryAfter("Wed, 21 Oct 2015 07:28:00 GMT").orElseThrow());
+        assertTrue(RestClient.parseRetryAfter("not-a-date").isEmpty());
+    }
+
+    @Test
+    void closeIsIdempotent() {
+        RestClient c = client().build();
+        c.close();
+        c.close();
     }
 }

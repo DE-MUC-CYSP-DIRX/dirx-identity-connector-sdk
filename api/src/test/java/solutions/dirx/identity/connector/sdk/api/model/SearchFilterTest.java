@@ -44,6 +44,7 @@ class SearchFilterTest {
         assertThrows(IllegalArgumentException.class, () -> new SearchFilter.And(List.of()));
         assertThrows(IllegalArgumentException.class, () -> Filters.eq(" ", "x"));
         assertThrows(IllegalArgumentException.class, () -> new SearchFilter.Substring("cn", null, null, ""));
+        assertThrows(IllegalArgumentException.class, () -> new SearchFilter.Substring("cn", "a", List.of(""), "b"));
         assertThrows(NullPointerException.class, () -> Filters.eq("cn", null));
     }
 

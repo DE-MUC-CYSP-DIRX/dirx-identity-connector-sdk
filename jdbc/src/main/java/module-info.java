@@ -22,4 +22,7 @@ module solutions.dirx.identity.connector.sdk.jdbc {
     requires transitive java.sql;
 
     exports solutions.dirx.identity.connector.sdk.jdbc;
+
+    provides solutions.dirx.identity.connector.sdk.api.Connector
+            with solutions.dirx.identity.connector.sdk.jdbc.JdbcConnector;
 }

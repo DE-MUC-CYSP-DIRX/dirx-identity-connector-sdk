@@ -126,12 +126,16 @@ public record JdbcTable(String objectType, String quotedName, JdbcColumn keyColu
         return list;
     }
 
-    private static List<JdbcColumn> readColumns(DatabaseMetaData meta, String schema, String table) throws SQLException {
+    private static List<JdbcColumn> readColumns(DatabaseMetaData meta, @Nullable String schema, String table) throws SQLException {
         String quote = identifierQuote(meta);
         List<JdbcColumn> columns = new ArrayList<>();
-        try (ResultSet rs = meta.getColumns(null, schema, escapePattern(meta, table), null)) {
+        String schemaPattern = schema == null ? null : escapePattern(meta, schema);
+        try (ResultSet rs = meta.getColumns(null, schemaPattern, escapePattern(meta, table), null)) {
             while (rs.next()) {
                 if (!table.equals(rs.getString("TABLE_NAME"))) {
+                    continue;
+                }
+                if (schema != null && !schema.equals(rs.getString("TABLE_SCHEM"))) {
                     continue;
                 }
                 String name = rs.getString("COLUMN_NAME");

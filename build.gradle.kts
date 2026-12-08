@@ -45,6 +45,10 @@ abstract class VerifySdkConventions : DefaultTask() {
     @get:Input
     abstract val runtimeComponents: ListProperty<String>
 
+    @get:Input
+    @get:Optional
+    abstract val forbidAllRuntimeDependencies: Property<Boolean>
+
     @get:OutputFile
     abstract val report: RegularFileProperty
 
@@ -77,7 +81,13 @@ abstract class VerifySdkConventions : DefaultTask() {
                 violations += "${f.name}: forbidden import '${m.value.trim()}'"
             }
         }
-        runtimeComponents.get().forEach { id ->
+        val components = runtimeComponents.get()
+        if (forbidAllRuntimeDependencies.getOrElse(false)) {
+            components.forEach { id ->
+                violations += "api module must not have runtime dependency '$id'"
+            }
+        }
+        components.forEach { id ->
             val internal = forbiddenGroups.any { id.startsWith("$it.") || id.startsWith("$it:") }
             if (internal && !id.startsWith(sdkArtifactPrefix)) {
                 violations += "forbidden runtime dependency '$id'"
@@ -232,8 +242,10 @@ configure(javaModules) {
         val sourceSets = project.extensions.getByType<SourceSetContainer>()
         sources.from(sourceSets.map { it.allJava.sourceDirectories })
         runtimeComponents.set(configurations.named("runtimeClasspath").map { cfg ->
-            cfg.incoming.resolutionResult.allComponents.map { it.id.displayName }
+            val result = cfg.incoming.resolutionResult
+            result.allComponents.filter { it != result.root }.map { it.id.displayName }
         })
+        forbidAllRuntimeDependencies.set(project.name == "dirx-dxi-connector-sdk-api")
         report.set(layout.buildDirectory.file("reports/sdk-conventions.txt"))
     }
     tasks.named("check") { dependsOn(verifySdkConventions) }

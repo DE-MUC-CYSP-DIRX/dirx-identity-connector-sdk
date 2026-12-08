@@ -86,6 +86,77 @@ class JdbcHelpersTest {
         ConnectorException e = assertThrows(ConnectorException.class, () -> connector.create(
                 new CreateRequest("Account", Identifier.of("a2"), List.of(Attribute.of("AGE", "old")))));
         assertEquals(ErrorCode.SCHEMA_VIOLATION, e.getErrorCode());
+
+        connector.create(new CreateRequest("Account", Identifier.of("a3"), List.of(Attribute.of("ACTIVE", " true "))));
+        assertEquals(Boolean.TRUE, read("Account", "a3").attribute("ACTIVE").orElseThrow().first().orElseThrow());
+    }
+
+    @Test
+    void emptyAddIsNoOpAndValueSpecificDeleteIsRejected() throws ConnectorException {
+        connector.create(new CreateRequest("Account", Identifier.of("u1"),
+                List.of(Attribute.of("GIVENNAME", "Alice"))));
+
+        connector.update(new UpdateRequest("Account", Identifier.of("u1"),
+                List.of(Modification.add("GIVENNAME"))));
+        assertEquals("Alice", read("Account", "u1").firstString("GIVENNAME").orElseThrow());
+
+        ConnectorException rejected = assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"),
+                        List.of(Modification.delete("GIVENNAME", "Bob")))));
+        assertEquals(ErrorCode.INVALID_REQUEST, rejected.getErrorCode());
+        assertEquals("Alice", read("Account", "u1").firstString("GIVENNAME").orElseThrow());
+
+        connector.update(new UpdateRequest("Account", Identifier.of("u1"),
+                List.of(Modification.delete("GIVENNAME"))));
+        assertTrue(read("Account", "u1").firstString("GIVENNAME").isEmpty());
+    }
+
+    @Test
+    void rejectsNegativeQueryTimeoutAndNullObjectType() {
+        JdbcConnector bad = new JdbcConnector();
+        ConnectorException timeout = assertThrows(ConnectorException.class, () -> bad.init(ConnectorContext.of("t",
+                TestDatabase.configuration(TestDatabase.create())
+                        .property(JdbcConnector.PROP_QUERY_TIMEOUT, "-1").build())));
+        assertEquals(ErrorCode.CONFIGURATION, timeout.getErrorCode());
+
+        ConnectorException nullType = assertThrows(ConnectorException.class, () -> connector.table(null));
+        assertEquals(ErrorCode.INVALID_REQUEST, nullType.getErrorCode());
+    }
+
+    @Test
+    void schemaWildcardDoesNotPullColumnsFromOtherSchemas() throws Exception {
+        String url = TestDatabase.create();
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection(url, "sa", "");
+             java.sql.Statement st = c.createStatement()) {
+            st.execute("CREATE SCHEMA APP_1");
+            st.execute("CREATE SCHEMA APPX1");
+            st.execute("CREATE TABLE APP_1.ITEMS (ID VARCHAR(16) PRIMARY KEY, NAME VARCHAR(32))");
+            st.execute("CREATE TABLE APPX1.ITEMS (ID VARCHAR(16) PRIMARY KEY, EXTRA VARCHAR(32))");
+            JdbcTable table = JdbcTable.load(c, "Item", "APP_1.ITEMS", "ID");
+            assertEquals(List.of("ID", "NAME"),
+                    table.columns().values().stream().map(JdbcColumn::attributeName).toList());
+        }
+    }
+
+    @Test
+    void jdbcConnectorIsDiscoverableInJpmsModuleLayer() throws Exception {
+        java.nio.file.Path[] modulePaths = {
+                java.nio.file.Path.of(solutions.dirx.identity.connector.sdk.api.Connector.class.getProtectionDomain().getCodeSource().getLocation().toURI()),
+                java.nio.file.Path.of(JdbcConnector.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+        };
+        java.lang.module.ModuleFinder finder = java.lang.module.ModuleFinder.of(modulePaths);
+        java.lang.module.Configuration cf = ModuleLayer.boot().configuration().resolveAndBind(
+                finder, java.lang.module.ModuleFinder.of(),
+                java.util.Set.of("solutions.dirx.identity.connector.sdk.api",
+                        "solutions.dirx.identity.connector.sdk.jdbc"));
+        ModuleLayer layer = ModuleLayer.boot().defineModulesWithOneLoader(
+                cf, ClassLoader.getPlatformClassLoader());
+        Class<?> api = layer.findLoader("solutions.dirx.identity.connector.sdk.api")
+                .loadClass(solutions.dirx.identity.connector.sdk.api.Connector.class.getName());
+        List<String> providers = java.util.ServiceLoader.load(layer, api).stream()
+                .map(p -> p.type().getName())
+                .toList();
+        assertTrue(providers.contains(JdbcConnector.class.getName()));
     }
 
     @Test

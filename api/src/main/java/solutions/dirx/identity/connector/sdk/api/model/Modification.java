@@ -18,6 +18,7 @@
 
 package solutions.dirx.identity.connector.sdk.api.model;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -53,8 +54,21 @@ public record Modification(Operation operation, String attributeName, List<Objec
         }
         this.operation = operation;
         this.attributeName = attributeName;
-        this.values = values == null ? List.of() : List.copyOf(values);
-        this.values.forEach(Attribute::checkValueType);
+        if (values == null || values.isEmpty()) {
+            this.values = List.of();
+        } else {
+            List<Object> copy = new ArrayList<>(values.size());
+            for (Object v : values) {
+                Attribute.checkValueType(v);
+                copy.add(v instanceof byte[] b ? b.clone() : v);
+            }
+            this.values = List.copyOf(copy);
+        }
+    }
+
+    @Override
+    public List<Object> values() {
+        return Attribute.cloneBytes(values);
     }
 
     /**
@@ -64,8 +78,8 @@ public record Modification(Operation operation, String attributeName, List<Objec
      * @param values the values to add
      * @return the modification
      */
-    public static Modification add(String name, Object... values) {
-        return new Modification(Operation.ADD, name, Arrays.asList(values));
+    public static Modification add(String name, @Nullable Object @Nullable ... values) {
+        return new Modification(Operation.ADD, name, values == null ? List.of() : Arrays.asList(values));
     }
 
     /**
@@ -75,8 +89,8 @@ public record Modification(Operation operation, String attributeName, List<Objec
      * @param values the new values
      * @return the modification
      */
-    public static Modification replace(String name, Object... values) {
-        return new Modification(Operation.REPLACE, name, Arrays.asList(values));
+    public static Modification replace(String name, @Nullable Object @Nullable ... values) {
+        return new Modification(Operation.REPLACE, name, values == null ? List.of() : Arrays.asList(values));
     }
 
     /**
@@ -86,8 +100,8 @@ public record Modification(Operation operation, String attributeName, List<Objec
      * @param values the values to delete; none to delete the whole attribute
      * @return the modification
      */
-    public static Modification delete(String name, Object... values) {
-        return new Modification(Operation.DELETE, name, Arrays.asList(values));
+    public static Modification delete(String name, @Nullable Object @Nullable ... values) {
+        return new Modification(Operation.DELETE, name, values == null ? List.of() : Arrays.asList(values));
     }
 
     /**
@@ -107,5 +121,40 @@ public record Modification(Operation operation, String attributeName, List<Objec
      */
     public Attribute asAttribute() {
         return new Attribute(attributeName, values);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof Modification other)
+                || operation != other.operation
+                || !attributeName.equals(other.attributeName)
+                || values.size() != other.values.size()) {
+            return false;
+        }
+        for (int i = 0; i < values.size(); i++) {
+            if (!Objects.deepEquals(values.get(i), other.values.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public int hashCode() {
+        int h = Objects.hash(operation, attributeName);
+        for (Object v : values) {
+            h = 31 * h + (v instanceof byte[] b ? Arrays.hashCode(b) : v.hashCode());
+        }
+        return h;
+    }
+
+    @Override
+    public String toString() {
+        return operation + " " + attributeName + "=" + values.stream()
+                .map(v -> v instanceof byte[] b ? "<" + b.length + " bytes>" : String.valueOf(v))
+                .toList();
     }
 }

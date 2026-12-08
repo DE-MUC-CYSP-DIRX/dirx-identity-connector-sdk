@@ -23,4 +23,7 @@ module solutions.dirx.identity.connector.sdk.scim {
     requires transitive tools.jackson.databind;
 
     exports solutions.dirx.identity.connector.sdk.scim;
+
+    provides solutions.dirx.identity.connector.sdk.api.Connector
+            with solutions.dirx.identity.connector.sdk.scim.ScimConnector;
 }

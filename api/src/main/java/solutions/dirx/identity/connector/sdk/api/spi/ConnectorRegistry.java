@@ -22,7 +22,9 @@ import java.lang.reflect.InvocationTargetException;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import solutions.dirx.identity.connector.sdk.api.Connector;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
@@ -37,6 +39,14 @@ import solutions.dirx.identity.connector.sdk.api.ErrorCode;
  * }</pre>
  */
 public final class ConnectorRegistry {
+
+    private static final ClassValue<AtomicReference<ServiceLoader.@Nullable Provider<Connector>>> PROVIDERS =
+            new ClassValue<>() {
+                @Override
+                protected AtomicReference<ServiceLoader.@Nullable Provider<Connector>> computeValue(Class<?> type) {
+                    return new AtomicReference<>();
+                }
+            };
 
     private final List<Descriptor> connectors;
 
@@ -53,8 +63,13 @@ public final class ConnectorRegistry {
     public static ConnectorRegistry load(@Nullable ClassLoader classLoader) {
         @Nullable ClassLoader cl = classLoader != null ? classLoader : Thread.currentThread().getContextClassLoader();
         List<Descriptor> list = ServiceLoader.load(Connector.class, cl).stream()
-                .map(ServiceLoader.Provider::type)
-                .map(Descriptor::of)
+                .map(provider -> {
+                    Class<? extends Connector> type = provider.type();
+                    if (Objects.equals(type.getClassLoader(), cl)) {
+                        PROVIDERS.get(type).compareAndSet(null, provider);
+                    }
+                    return Descriptor.of(type);
+                })
                 .toList();
         return new ConnectorRegistry(list);
     }
@@ -129,6 +144,16 @@ public final class ConnectorRegistry {
          * @throws ConnectorException with {@link ErrorCode#CONFIGURATION} if the class cannot be instantiated
          */
         public Connector newInstance() throws ConnectorException {
+            ServiceLoader.Provider<Connector> provider = PROVIDERS.get(type).get();
+            if (provider != null) {
+                try {
+                    return provider.get();
+                } catch (ServiceConfigurationError e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    throw new ConnectorException(ErrorCode.CONFIGURATION,
+                            "cannot instantiate connector " + type.getName(), cause);
+                }
+            }
             try {
                 return type.getDeclaredConstructor().newInstance();
             } catch (InvocationTargetException e) {

@@ -22,4 +22,7 @@ module solutions.dirx.identity.connector.sdk.test {
     requires transitive org.junit.jupiter.api;
 
     exports solutions.dirx.identity.connector.sdk.test;
+
+    provides solutions.dirx.identity.connector.sdk.api.Connector
+            with solutions.dirx.identity.connector.sdk.test.InMemoryConnector;
 }

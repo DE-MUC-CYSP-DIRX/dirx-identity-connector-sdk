@@ -144,7 +144,13 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
                 throw new ConnectorException(ErrorCode.CONFIGURATION,
                         PROP_ENDPOINTS + ": expected objectType=path but got '" + mapping + "'");
             }
-            endpoints.put(mapping.substring(0, eq).strip(), mapping.substring(eq + 1).strip());
+            String objectType = mapping.substring(0, eq).strip();
+            String path = mapping.substring(eq + 1).strip();
+            if (objectType.isEmpty() || path.isEmpty()) {
+                throw new ConnectorException(ErrorCode.CONFIGURATION,
+                        PROP_ENDPOINTS + ": expected objectType=path but got '" + mapping + "'");
+            }
+            endpoints.put(objectType, path);
         }
         List<String> configured = configuration.getList(PROP_MULTI_VALUED);
         multiValued.addAll(configured.isEmpty() ? DEFAULT_MULTI_VALUED : configured);
@@ -238,15 +244,32 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         return multiValued.contains(attribute);
     }
 
+    /**
+     * Returns the filter translator. Override to customize filter translation.
+     *
+     * @return the filter translator, available after {@link #init}
+     */
+    protected ScimFilterTranslator filterTranslator() {
+        return filterTranslator;
+    }
+
+    private RestClient requireClient() throws ConnectorException {
+        RestClient c = client;
+        if (c == null) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, "connector is not initialized or already closed");
+        }
+        return c;
+    }
+
     @Override
     public void test() throws ConnectorException {
-        client.send(RestRequest.get(testPath).build());
+        requireClient().send(RestRequest.get(testPath).build());
     }
 
     @Override
     public CreateResult create(CreateRequest request) throws ConnectorException {
         ObjectNode resource = toResource(request);
-        JsonNode created = client.postJson(endpoint(request.objectType()), resource);
+        JsonNode created = requireClient().postJson(endpoint(request.objectType()), resource);
         String id = created.path("id").asString(null);
         if (id == null || id.isEmpty()) {
             throw new ConnectorException(ErrorCode.OTHER, "SCIM provider returned no id for the new resource");
@@ -294,9 +317,10 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
 
     @Override
     public SearchResult search(SearchRequest request, ResultHandler handler) throws ConnectorException {
+        RestClient c = requireClient();
         String path = endpoint(request.objectType());
         if (request.base() != null && request.scope() == SearchScope.OBJECT) {
-            RestResponse response = client.send(RestRequest.get(path + "/" + encodeId(request.base().value()))
+            RestResponse response = c.send(RestRequest.get(path + "/" + encodeId(request.base().value()))
                     .query("attributes", attributesParameter(request)).accept(404).build());
             if (response.statusCode() != 404) {
                 ConnectorObject object = toConnectorObject(request, RestClient.json(response));
@@ -306,11 +330,16 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
             }
             return SearchResult.done();
         }
-        String filter = request.filter() == null ? null : filterTranslator.translate(request.filter());
+        String filter;
+        try {
+            filter = request.filter() == null ? null : filterTranslator().translate(request.filter());
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
+        }
         long startIndex = PageCookies.offset(request.pageCookie(), 1);
         int count = request.pageSize() > 0 ? request.pageSize() : defaultPageSize;
         while (true) {
-            JsonNode page = RestClient.json(client.send(RestRequest.get(path)
+            JsonNode page = RestClient.json(c.send(RestRequest.get(path)
                     .query("filter", filter)
                     .query("attributes", attributesParameter(request))
                     .query("startIndex", startIndex)
@@ -324,9 +353,12 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
                     return SearchResult.done();
                 }
             }
-            long total = page.path("totalResults").asLong(0);
+            JsonNode totalNode = page.path("totalResults");
             long next = startIndex + received;
-            if (received == 0 || next > total) {
+            boolean done = totalNode.isNumber()
+                    ? (received == 0 || next > totalNode.asLong())
+                    : (received == 0 || received < count);
+            if (done) {
                 return SearchResult.done();
             }
             if (request.pageSize() > 0) {
@@ -372,13 +404,14 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
 
     @Override
     public UpdateResult update(UpdateRequest request) throws ConnectorException {
+        RestClient c = requireClient();
         if (request.modifications().isEmpty()) {
             return UpdateResult.unchanged();
         }
         String type = request.objectType();
         String path = endpoint(type) + "/" + encodeId(request.identifier().value());
         if (usePut) {
-            JsonNode current = client.getJson(path);
+            JsonNode current = c.getJson(path);
             if (!current.isObject()) {
                 throw new ConnectorException(ErrorCode.OTHER, "unexpected SCIM response for " + path);
             }
@@ -386,16 +419,19 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
             resource.remove("meta");
             Json.apply(resource, request.modifications(), n -> isMultiValued(type, n));
             expandComplexValues(resource);
-            client.putJson(path, resource);
+            c.putJson(path, resource);
         } else {
-            client.patchJson(path, ScimPatch.build(request.modifications(), n -> isMultiValued(type, n)));
+            ObjectNode patch = ScimPatch.build(request.modifications(), n -> isMultiValued(type, n));
+            if (ScimPatch.hasOperations(patch)) {
+                c.patchJson(path, patch);
+            }
         }
         return UpdateResult.unchanged();
     }
 
     @Override
     public void delete(DeleteRequest request) throws ConnectorException {
-        client.delete(endpoint(request.objectType()) + "/" + encodeId(request.identifier().value()));
+        requireClient().delete(endpoint(request.objectType()) + "/" + encodeId(request.identifier().value()));
     }
 
     private static String encodeId(String id) {
@@ -404,6 +440,10 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
 
     @Override
     public void close() {
+        RestClient c = client;
         client = null;
+        if (c != null) {
+            c.close();
+        }
     }
 }

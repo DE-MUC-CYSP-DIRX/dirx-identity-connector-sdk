@@ -21,6 +21,7 @@ package solutions.dirx.identity.connector.sdk.scim;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import solutions.dirx.identity.connector.sdk.api.model.FilterTranslator;
 
@@ -29,12 +30,16 @@ import solutions.dirx.identity.connector.sdk.api.model.FilterTranslator;
  *
  * <p>Values are written as quoted JSON strings, except for attributes for which the
  * {@code nonString} predicate returns {@code true} (for example {@code active}); their values
- * are written verbatim. Substring filters with several parts are translated into a
- * conjunction of {@code sw}, {@code co} and {@code ew} expressions, which may match a superset
- * of the original filter because the order of the parts is not enforced. Approximate filters
- * are not supported.
+ * are validated as JSON booleans, {@code null}, or numbers and written unquoted. Substring
+ * filters with several parts are translated into a conjunction of {@code sw}, {@code co} and
+ * {@code ew} expressions, which may match a superset of the original filter because the order
+ * of the parts is not enforced. Approximate filters are not supported.
  */
 public class ScimFilterTranslator implements FilterTranslator<String> {
+
+    private static final Pattern ATTRIBUTE_PATH = Pattern.compile("^[A-Za-z][A-Za-z0-9_.:/-]*$");
+    private static final Pattern NON_STRING_VALUE = Pattern.compile(
+            "(?i)true|false|null|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
 
     private final Predicate<String> nonString;
 
@@ -75,11 +80,12 @@ public class ScimFilterTranslator implements FilterTranslator<String> {
 
     @Override
     public String present(String attribute) {
-        return attribute + " pr";
+        return validateAttribute(attribute) + " pr";
     }
 
     @Override
     public String substring(String attribute, @Nullable String initial, List<String> any, @Nullable String fin) {
+        validateAttribute(attribute);
         List<String> parts = new java.util.ArrayList<>();
         if (initial != null && !initial.isEmpty()) {
             parts.add(compare(attribute, "sw", initial));
@@ -91,6 +97,9 @@ public class ScimFilterTranslator implements FilterTranslator<String> {
         }
         if (fin != null && !fin.isEmpty()) {
             parts.add(compare(attribute, "ew", fin));
+        }
+        if (parts.isEmpty()) {
+            throw new IllegalArgumentException("substring filter needs at least one non-empty part");
         }
         return parts.size() == 1 ? parts.getFirst() : and(parts);
     }
@@ -106,8 +115,25 @@ public class ScimFilterTranslator implements FilterTranslator<String> {
     }
 
     private String compare(String attribute, String operator, String value) {
-        String v = nonString.test(attribute) ? value : quote(value);
+        validateAttribute(attribute);
+        String v;
+        if (nonString.test(attribute)) {
+            if (!NON_STRING_VALUE.matcher(value).matches()) {
+                throw new IllegalArgumentException(
+                        "invalid non-string SCIM filter value for '" + attribute + "': " + value);
+            }
+            v = Character.isLetter(value.charAt(0)) ? value.toLowerCase(java.util.Locale.ROOT) : value;
+        } else {
+            v = quote(value);
+        }
         return attribute + " " + operator + " " + v;
+    }
+
+    private static String validateAttribute(String attribute) {
+        if (attribute == null || !ATTRIBUTE_PATH.matcher(attribute).matches()) {
+            throw new IllegalArgumentException("invalid SCIM attribute path: '" + attribute + "'");
+        }
+        return attribute;
     }
 
     /**

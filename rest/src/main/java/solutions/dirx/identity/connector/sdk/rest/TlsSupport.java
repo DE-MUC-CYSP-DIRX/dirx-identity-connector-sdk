@@ -22,6 +22,7 @@ import java.io.File;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.util.Arrays;
 import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 import javax.net.ssl.KeyManager;
@@ -60,25 +61,38 @@ public final class TlsSupport {
             KeyManager[] keyManagers = null;
             if (hasKeyStore) {
                 char[] pw = chars(settings.keyStorePassword());
-                KeyStore ks = load(settings.keyStore(), pw);
-                if (notBlank(settings.keyStoreAlias())) {
-                    ks = singleAlias(ks, settings.keyStoreAlias(), pw);
+                try {
+                    KeyStore ks = load(settings.keyStore(), pw);
+                    if (notBlank(settings.keyStoreAlias())) {
+                        ks = singleAlias(ks, settings.keyStoreAlias(), pw);
+                    }
+                    KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+                    kmf.init(ks, pw);
+                    keyManagers = kmf.getKeyManagers();
+                } finally {
+                    if (pw != null) {
+                        Arrays.fill(pw, '\0');
+                    }
                 }
-                KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-                kmf.init(ks, pw);
-                keyManagers = kmf.getKeyManagers();
             }
             TrustManager[] trustManagers = null;
             if (hasTrustStore) {
-                KeyStore ts = load(settings.trustStore(), chars(settings.trustStorePassword()));
-                TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-                tmf.init(ts);
-                trustManagers = tmf.getTrustManagers();
+                char[] pw = chars(settings.trustStorePassword());
+                try {
+                    KeyStore ts = load(settings.trustStore(), pw);
+                    TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                    tmf.init(ts);
+                    trustManagers = tmf.getTrustManagers();
+                } finally {
+                    if (pw != null) {
+                        Arrays.fill(pw, '\0');
+                    }
+                }
             }
             SSLContext ctx = SSLContext.getInstance("TLS");
             ctx.init(keyManagers, trustManagers, null);
             return Optional.of(ctx);
-        } catch (IOException | GeneralSecurityException e) {
+        } catch (IOException | GeneralSecurityException | IllegalArgumentException e) {
             throw new ConnectorException(ErrorCode.CONFIGURATION, "cannot initialize TLS: " + e.getMessage(), e);
         }
     }

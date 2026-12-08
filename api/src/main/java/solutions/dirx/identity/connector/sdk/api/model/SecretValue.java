@@ -92,7 +92,15 @@ public final class SecretValue {
      * @throws IllegalStateException if the secret has been cleared
      */
     public synchronized byte[] revealUtf8() {
-        ByteBuffer buffer = StandardCharsets.UTF_8.encode(CharBuffer.wrap(checked()));
+        return encodeUtf8(checked());
+    }
+
+    private synchronized byte @Nullable [] snapshotUtf8() {
+        return value == null ? null : encodeUtf8(value);
+    }
+
+    private static byte[] encodeUtf8(char[] chars) {
+        ByteBuffer buffer = StandardCharsets.UTF_8.encode(CharBuffer.wrap(chars));
         byte[] bytes = new byte[buffer.remaining()];
         buffer.get(bytes);
         if (buffer.hasArray()) {
@@ -134,13 +142,20 @@ public final class SecretValue {
         if (!(o instanceof SecretValue other)) {
             return false;
         }
-        byte[] a = isCleared() ? new byte[0] : revealUtf8();
-        byte[] b = other.isCleared() ? new byte[0] : other.revealUtf8();
+        byte[] a = snapshotUtf8();
+        byte[] b = other.snapshotUtf8();
         try {
-            return isCleared() == other.isCleared() && MessageDigest.isEqual(a, b);
+            if (a == null || b == null) {
+                return a == b;
+            }
+            return MessageDigest.isEqual(a, b);
         } finally {
-            Arrays.fill(a, (byte) 0);
-            Arrays.fill(b, (byte) 0);
+            if (a != null) {
+                Arrays.fill(a, (byte) 0);
+            }
+            if (b != null) {
+                Arrays.fill(b, (byte) 0);
+            }
         }
     }
 

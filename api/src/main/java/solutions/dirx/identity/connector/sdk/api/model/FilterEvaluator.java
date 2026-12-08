@@ -110,11 +110,12 @@ public final class FilterEvaluator {
             pos = initial.length();
         }
         for (String any : sub.any()) {
-            int idx = v.indexOf(any.toLowerCase(Locale.ROOT), pos);
+            String needle = any.toLowerCase(Locale.ROOT);
+            int idx = v.indexOf(needle, pos);
             if (idx < 0) {
                 return false;
             }
-            pos = idx + any.length();
+            pos = idx + needle.length();
         }
         if (sub.fin() != null) {
             String fin = sub.fin().toLowerCase(Locale.ROOT);

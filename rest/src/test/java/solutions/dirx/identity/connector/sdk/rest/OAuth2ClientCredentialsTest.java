@@ -120,5 +120,13 @@ class OAuth2ClientCredentialsTest {
         ConnectorException e = assertThrows(ConnectorException.class, () -> c.getJson("me"));
         assertEquals(ErrorCode.INVALID_CREDENTIALS, e.getErrorCode());
         assertTrue(e.getMessage().contains("invalid_client"));
+        c.close();
+    }
+
+    @Test
+    void rejectsGrantTypeOverride() {
+        assertThrows(IllegalArgumentException.class, () ->
+                OAuth2ClientCredentials.builder(server.uri("/token"), "client", SecretValue.of("secret"))
+                        .parameter("grant_type", "password"));
     }
 }

@@ -134,7 +134,14 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
         if (tableNames.isEmpty()) {
             throw new ConnectorException(ErrorCode.CONFIGURATION, PROP_TABLES + " is required");
         }
-        queryTimeout = configuration.getInt(PROP_QUERY_TIMEOUT, 0);
+        try {
+            queryTimeout = configuration.getInt(PROP_QUERY_TIMEOUT, 0);
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, e.getMessage(), e);
+        }
+        if (queryTimeout < 0) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, PROP_QUERY_TIMEOUT + " must be >= 0");
+        }
         String paging = configuration.get(PROP_PAGING).orElse("offset-fetch");
         switch (paging) {
             case "offset-fetch" -> limitOffset = false;
@@ -213,7 +220,10 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
      * @throws ConnectorException {@link ErrorCode#INVALID_REQUEST} for unknown object types, or if
      *                            reading the metadata fails
      */
-    protected JdbcTable table(String objectType) throws ConnectorException {
+    protected JdbcTable table(@Nullable String objectType) throws ConnectorException {
+        if (objectType == null || objectType.isBlank()) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, "objectType is required");
+        }
         JdbcTable table = tables.get(objectType);
         if (table == null) {
             String name = tableNames.get(objectType);
@@ -414,7 +424,7 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
             if (i == 0 && !request.isRequested(column.attributeName())) {
                 continue;
             }
-            Object value = JdbcValues.read(rs, i + 1);
+            Object value = i == 0 ? key : JdbcValues.read(rs, i + 1);
             if (value != null) {
                 builder.attribute(column.attributeName(), value);
             }
@@ -425,22 +435,41 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
     @Override
     public UpdateResult update(UpdateRequest request) throws ConnectorException {
         JdbcTable table = table(request.objectType());
-        Map<JdbcColumn, Object> values = new LinkedHashMap<>();
+        Map<JdbcColumn, @Nullable Object> updates = new LinkedHashMap<>();
         for (Modification m : request.modifications()) {
             JdbcColumn column = table.column(m.attributeName());
-            Object value = switch (m.operation()) {
-                case ADD, REPLACE -> m.values().isEmpty() ? null
-                        : JdbcValues.toParameter(single(m.attributeName(), m.values()), column);
-                case DELETE -> null;
-            };
-            if (value == null && column.equals(table.keyColumn())) {
-                throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, "the key column cannot be removed");
+            switch (m.operation()) {
+                case ADD -> {
+                    if (m.values().isEmpty()) {
+                        continue;
+                    }
+                    Object value = JdbcValues.toParameter(single(m.attributeName(), m.values()), column);
+                    updates.put(column, value);
+                }
+                case REPLACE -> {
+                    Object value = m.values().isEmpty() ? null
+                            : JdbcValues.toParameter(single(m.attributeName(), m.values()), column);
+                    if (value == null && column.equals(table.keyColumn())) {
+                        throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, "the key column cannot be removed");
+                    }
+                    updates.put(column, value);
+                }
+                case DELETE -> {
+                    if (column.equals(table.keyColumn())) {
+                        throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, "the key column cannot be removed");
+                    }
+                    if (!m.values().isEmpty()) {
+                        throw new ConnectorException(ErrorCode.INVALID_REQUEST,
+                                "value-specific DELETE is not supported for single-valued column '"
+                                        + column.attributeName() + "'");
+                    }
+                    updates.put(column, null);
+                }
             }
-            values.put(column, value);
         }
         Object key = JdbcValues.toParameter(request.identifier().value(), table.keyColumn());
         String context = "update " + request.identifier().value();
-        if (values.isEmpty()) {
+        if (updates.isEmpty()) {
             SqlFragment exists = SqlFragment.of("SELECT 1 FROM " + table.quotedName() + " WHERE "
                     + table.keyColumn().quotedName() + " = ?", key);
             try (PreparedStatement ps = prepare(exists.sql(), exists.parameters()); ResultSet rs = ps.executeQuery()) {
@@ -455,7 +484,7 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
         StringBuilder sql = new StringBuilder("UPDATE ").append(table.quotedName()).append(" SET ");
         List<Object> params = new ArrayList<>();
         boolean first = true;
-        for (Map.Entry<JdbcColumn, Object> e : values.entrySet()) {
+        for (Map.Entry<JdbcColumn, @Nullable Object> e : updates.entrySet()) {
             sql.append(first ? "" : ", ").append(e.getKey().quotedName());
             first = false;
             if (e.getValue() == null) {
@@ -470,7 +499,7 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
         if (execute(context, new SqlFragment(sql.toString(), params)) == 0) {
             throw notFound(request.identifier());
         }
-        Object newKey = values.get(table.keyColumn());
+        Object newKey = updates.get(table.keyColumn());
         if (newKey != null && !Attribute.asString(newKey).equals(request.identifier().value())) {
             return UpdateResult.renamed(Identifier.of(Attribute.asString(newKey)));
         }
@@ -560,7 +589,13 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
                 throw new ConnectorException(ErrorCode.CONFIGURATION,
                         property + " entries must have the form objectType=name: " + entry);
             }
-            result.put(entry.substring(0, eq).strip(), entry.substring(eq + 1).strip());
+            String key = entry.substring(0, eq).strip();
+            String value = entry.substring(eq + 1).strip();
+            if (key.isEmpty() || value.isEmpty()) {
+                throw new ConnectorException(ErrorCode.CONFIGURATION,
+                        property + " entries must have the form objectType=name: " + entry);
+            }
+            result.put(key, value);
         }
         return result;
     }

@@ -151,6 +151,11 @@ public sealed interface SearchFilter {
             this.attribute = attribute;
             this.initial = initial;
             this.any = any == null ? List.of() : List.copyOf(any);
+            for (String part : this.any) {
+                if (part.isEmpty()) {
+                    throw new IllegalArgumentException("substring 'any' parts must not be empty");
+                }
+            }
             this.fin = fin;
             if ((initial == null || initial.isEmpty()) && this.any.isEmpty() && (fin == null || fin.isEmpty())) {
                 throw new IllegalArgumentException("substring filter needs at least one part");
