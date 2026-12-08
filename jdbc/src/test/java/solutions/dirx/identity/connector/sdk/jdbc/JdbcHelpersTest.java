@@ -26,6 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -157,6 +160,72 @@ class JdbcHelpersTest {
             JdbcTable table = JdbcTable.load(c, "Item", "APP_1.ITEMS", "ID");
             assertEquals(List.of("ID", "NAME"),
                     table.columns().values().stream().map(JdbcColumn::attributeName).toList());
+        }
+    }
+
+    @Test
+    void catalogQualifiedMetadataUsesCatalogForPrimaryKey() throws Exception {
+        String url = TestDatabase.create();
+        try (Connection connection = java.sql.DriverManager.getConnection(url, "sa", "")) {
+            List<String> keyArguments = new ArrayList<>();
+            Connection catalogConnection = metadataConnection(connection, null, "MYDB", keyArguments);
+            JdbcTable table = JdbcTable.load(catalogConnection, "Account", "MYDB.ACCOUNTS", null);
+            assertEquals("ID", table.keyColumn().columnName());
+            assertEquals(List.of("MYDB", "<null>", "ACCOUNTS"), keyArguments);
+
+            Connection wrongCatalog = metadataConnection(connection, null, "OTHER", new ArrayList<>());
+            assertEquals(ErrorCode.CONFIGURATION, assertThrows(ConnectorException.class,
+                    () -> JdbcTable.load(wrongCatalog, "Account", "MYDB.ACCOUNTS", "ID")).getErrorCode());
+            Connection wrongSchema = metadataConnection(connection, "OTHER", "MYDB", new ArrayList<>());
+            assertEquals(ErrorCode.CONFIGURATION, assertThrows(ConnectorException.class,
+                    () -> JdbcTable.load(wrongSchema, "Account", "MYDB.ACCOUNTS", "ID")).getErrorCode());
+            Connection noQualifier = metadataConnection(connection, null, null, new ArrayList<>());
+            assertEquals("ID", JdbcTable.load(noQualifier, "Account", "MYDB.ACCOUNTS", "ID")
+                    .keyColumn().columnName());
+        }
+    }
+
+    private static Connection metadataConnection(Connection connection, String schema, String catalog,
+                                                 List<String> keyArguments) throws Exception {
+        DatabaseMetaData metadata = connection.getMetaData();
+        DatabaseMetaData wrappedMetadata = (DatabaseMetaData) java.lang.reflect.Proxy.newProxyInstance(
+                JdbcHelpersTest.class.getClassLoader(), new Class<?>[] {DatabaseMetaData.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("getColumns")) {
+                        if (args[0] == null && "MYDB".equals(catalog)) {
+                            return metadata.getColumns(null, "PUBLIC", "NONEXISTENT", null);
+                        }
+                        ResultSet rows = metadata.getColumns(null, "PUBLIC", (String) args[2], null);
+                        return java.lang.reflect.Proxy.newProxyInstance(JdbcHelpersTest.class.getClassLoader(),
+                                new Class<?>[] {ResultSet.class}, (p, m, a) -> {
+                                    if (m.getName().equals("getString") && a[0] instanceof String label) {
+                                        if (label.equals("TABLE_SCHEM")) {
+                                            return schema;
+                                        }
+                                        if (label.equals("TABLE_CAT")) {
+                                            return catalog;
+                                        }
+                                    }
+                                    return invoke(rows, m, a);
+                                });
+                    }
+                    if (method.getName().equals("getPrimaryKeys")) {
+                        for (Object arg : args) {
+                            keyArguments.add(arg == null ? "<null>" : arg.toString());
+                        }
+                        return metadata.getPrimaryKeys(null, "PUBLIC", (String) args[2]);
+                    }
+                    return invoke(metadata, method, args);
+                });
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance(JdbcHelpersTest.class.getClassLoader(),
+                new Class<?>[] {Connection.class}, (proxy, method, args) ->
+                        method.getName().equals("getMetaData") ? wrappedMetadata : invoke(connection, method, args));
+    }
+
+    private static Object invoke(Object target, java.lang.reflect.Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw e.getCause();
         }
     }
 
