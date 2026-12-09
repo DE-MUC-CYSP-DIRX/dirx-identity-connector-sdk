@@ -29,9 +29,13 @@ All artifacts use the groupId `solutions.dirx.identity`.
 | `dirx-dxi-connector-sdk-api` | Connector API, data model, configuration, errors, discovery | JSpecify annotations |
 | `dirx-dxi-connector-sdk-test` | `ConnectorTestKit`, `ConnectorContractTests`, `InMemoryConnector` | api, JUnit 5 |
 | `dirx-dxi-connector-sdk-rest` | `RestClient` with OAuth2, API key and basic authentication, TLS, retries, JSON and paging helpers | api, Jackson |
-| `dirx-dxi-connector-sdk-scim` | Generic, extensible `ScimConnector` (SCIM 2.0) | api, rest |
+| `dirx-dxi-connector-sdk-scim` | Generic, extensible `ScimConnector` (SCIM 2.0); custom schemas and extensions through configuration | api, rest |
 | `dirx-dxi-connector-sdk-jdbc` | Generic, extensible `JdbcConnector` | api |
 | `dirx-dxi-connector-sdk-bom` | Aligns the versions of all modules | – |
+
+The SCIM connector reads the provider's schemas from `/ResourceTypes` and `/Schemas`. If a
+provider returns invalid or incomplete data there, set `scim.discovery=off` (optionally with
+`scim.schemaDefinitions`). See the [developer guide](docs/developer-guide.md#scim-20-dirx-dxi-connector-sdk-scim).
 
 ## Quick start
 

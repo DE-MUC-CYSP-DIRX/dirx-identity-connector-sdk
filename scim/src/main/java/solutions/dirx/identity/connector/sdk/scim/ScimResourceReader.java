@@ -20,6 +20,7 @@ package solutions.dirx.identity.connector.sdk.scim;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -52,6 +53,9 @@ import tools.jackson.databind.JsonNode;
  * <p>If the bare name of a multi-valued complex attribute is requested explicitly (e.g.
  * {@code emails}), its elements are additionally returned as JSON object strings under that
  * name, which keeps the values of each element together.
+ *
+ * <p>Names that match an attribute alias are returned under the alias (see
+ * {@link ScimSchemaModel#readName}).
  */
 final class ScimResourceReader {
 
@@ -61,6 +65,7 @@ final class ScimResourceReader {
     private final @Nullable String objectType;
     private final @Nullable String coreSchema;
     private final Set<String> requested = new HashSet<>();
+    private final Map<String, String> readNames = new HashMap<>();
 
     /**
      * Creates a reader.
@@ -185,7 +190,8 @@ final class ScimResourceReader {
         }
         Object v = Json.toValue(value);
         if (v != null) {
-            out.computeIfAbsent(name, k -> new ArrayList<>()).add(v);
+            String readName = readNames.computeIfAbsent(name, n -> model.readName(objectType, n));
+            out.computeIfAbsent(readName, k -> new ArrayList<>()).add(v);
         }
     }
 

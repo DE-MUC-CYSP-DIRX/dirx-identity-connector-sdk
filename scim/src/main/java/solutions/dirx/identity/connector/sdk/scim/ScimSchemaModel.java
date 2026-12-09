@@ -54,7 +54,7 @@ import tools.jackson.databind.JsonNode;
  *     of {@code /Schemas} and {@code /ResourceTypes}; an attribute definition replaces the
  *     attribute of the same name, other attributes of the schema are kept</li>
  * <li>adjustments: endpoints of object types, additional multi-valued attributes, attribute
- *     types and the attributes written unquoted in filters</li>
+ *     types, the attributes written unquoted in filters and attribute aliases</li>
  * <li>value hints of attribute names ({@code {b}}, {@code {n}}, {@code {s}}, see
  *     {@link ScimPath})</li>
  * </ol>
@@ -63,6 +63,11 @@ import tools.jackson.databind.JsonNode;
  * resource type, by its endpoint if one is configured, otherwise by name. Unqualified names refer
  * to the core schema of the resource type; names qualified with the core schema URI are reduced
  * to unqualified names.
+ *
+ * <p>An attribute alias ({@link Builder#alias}) is a simple name that stands for another name,
+ * e.g. {@code department} for {@code urn:…:enterprise:2.0:User:department}. Aliases apply to all
+ * names the model resolves, also with a type, sub-attribute or hint ({@code department{s}}), and
+ * to the names under which values are read ({@link #readName}).
  */
 public final class ScimSchemaModel {
 
@@ -82,6 +87,10 @@ public final class ScimSchemaModel {
     private final @Nullable Set<String> nonString;
     private final List<ScimResourceType> orderedResourceTypes;
     private final List<Endpoint> orderedEndpoints;
+    private final Map<String, Alias> aliases;
+
+    private record Alias(String name, String definition, ScimPath target) {
+    }
 
     private record SchemaDefinition(String uri, Map<String, ScimAttributeDefinition> attributes) {
     }
@@ -96,20 +105,29 @@ public final class ScimSchemaModel {
         Set<String> core = new LinkedHashSet<>();
         b.resourceTypes.values().forEach(t -> core.add(lower(t.schema())));
         Predicate<String> known = uri -> b.schemas.containsKey(lower(uri));
+        Map<String, Alias> al = new LinkedHashMap<>();
+        b.aliases.forEach((name, target) -> {
+            try {
+                al.put(lower(name), new Alias(name, target, ScimPath.parse(target, known)));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("attribute alias '" + name + "': " + e.getMessage(), e);
+            }
+        });
+        this.aliases = java.util.Collections.unmodifiableMap(al);
         Set<String> mv = new LinkedHashSet<>();
         for (String name : b.multiValued) {
-            mv.add(normalize(name, known, core));
+            mv.add(normalize(name, known, core, al));
         }
         this.multiValued = Set.copyOf(mv);
         Map<String, Type> types = new LinkedHashMap<>();
-        b.attributeTypes.forEach((name, type) -> types.put(normalize(name, known, core), type));
+        b.attributeTypes.forEach((name, type) -> types.put(normalize(name, known, core, al), type));
         this.attributeTypes = Map.copyOf(types);
         if (b.nonString == null) {
             this.nonString = null;
         } else {
             Set<String> ns = new LinkedHashSet<>();
             for (String name : b.nonString) {
-                ns.add(normalize(name, known, core));
+                ns.add(normalize(name, known, core, al));
             }
             this.nonString = Set.copyOf(ns);
         }
@@ -124,12 +142,29 @@ public final class ScimSchemaModel {
         return java.util.Collections.unmodifiableMap(result);
     }
 
-    private static String normalize(String name, Predicate<String> known, Set<String> coreSchemas) {
-        ScimPath path = ScimPath.parse(name.strip(), known);
+    private static String normalize(String name, Predicate<String> known, Set<String> coreSchemas,
+                                    Map<String, Alias> aliases) {
+        ScimPath path = alias(ScimPath.parse(name.strip(), known), aliases);
         if (path.schema() != null && coreSchemas.contains(lower(path.schema()))) {
             path = path.withSchema(null);
         }
         return key(path);
+    }
+
+    /** Replaces an alias by its target, keeping the type, sub-attribute and hint of the name. */
+    private static ScimPath alias(ScimPath path, Map<String, Alias> aliases) {
+        Alias alias = path.schema() == null ? aliases.get(lower(path.attribute())) : null;
+        if (alias == null) {
+            return path;
+        }
+        ScimPath t = alias.target();
+        if (path.type() != null && t.type() != null || path.subAttribute() != null && t.subAttribute() != null) {
+            throw new IllegalArgumentException("invalid SCIM attribute name '" + path.canonicalName()
+                    + "': alias '" + alias.name() + "' stands for '" + t.canonicalName() + "'");
+        }
+        return ScimPath.of(t.schema(), t.attribute(), path.type() != null ? path.type() : t.type(),
+                path.subAttribute() != null ? path.subAttribute() : t.subAttribute())
+                .withHint(path.hint() != null ? path.hint() : t.hint());
     }
 
     private static String key(ScimPath path) {
@@ -163,6 +198,7 @@ public final class ScimSchemaModel {
         orderedEndpoints.forEach(e -> b.endpoints.put(lower(e.objectType()), e));
         b.multiValued.addAll(multiValued);
         b.attributeTypes.putAll(attributeTypes);
+        aliases.values().forEach(a -> b.aliases.put(a.name(), a.definition()));
         if (nonString != null) {
             b.nonString = new ArrayList<>(nonString);
         }
@@ -273,7 +309,10 @@ public final class ScimSchemaModel {
      * @throws IllegalArgumentException if the name is invalid
      */
     public ScimPath resolve(@Nullable String objectType, String name) {
-        ScimPath path = ScimPath.parse(name, this::isKnownSchema);
+        return reduce(objectType, alias(ScimPath.parse(name, this::isKnownSchema), aliases));
+    }
+
+    private ScimPath reduce(@Nullable String objectType, ScimPath path) {
         String schema = path.schema();
         if (schema != null) {
             Optional<ScimResourceType> type = resourceType(objectType);
@@ -281,10 +320,46 @@ public final class ScimSchemaModel {
                     ? type.get().schema().equalsIgnoreCase(schema)
                     : orderedResourceTypes.stream().anyMatch(t -> t.schema().equalsIgnoreCase(schema));
             if (core) {
-                path = path.withSchema(null);
+                return path.withSchema(null);
             }
         }
         return path;
+    }
+
+    /**
+     * Returns the name under which a value read from a resource is returned: the name built
+     * from the alias whose target matches, otherwise the name itself. For example, with the
+     * alias {@code workMail=emails@work}, {@code emails@work.primary} is returned as
+     * {@code workMail.primary}.
+     *
+     * @param objectType the object type
+     * @param name       the canonical name of the value (see {@link ScimPath#canonicalName()})
+     * @return the name
+     */
+    public String readName(@Nullable String objectType, String name) {
+        if (aliases.isEmpty()) {
+            return name;
+        }
+        ScimPath read;
+        try {
+            read = reduce(objectType, ScimPath.parse(name, this::isKnownSchema));
+        } catch (IllegalArgumentException e) {
+            return name;
+        }
+        for (Alias alias : aliases.values()) {
+            ScimPath t = reduce(objectType, alias.target());
+            if (equal(t.schema(), read.schema()) && t.attribute().equalsIgnoreCase(read.attribute())
+                    && (t.type() == null || equal(t.type(), read.type()))
+                    && (t.subAttribute() == null || equal(t.subAttribute(), read.subAttribute()))) {
+                return alias.name() + (t.type() == null && read.type() != null ? "@" + read.type() : "")
+                        + (t.subAttribute() == null && read.subAttribute() != null ? "." + read.subAttribute() : "");
+            }
+        }
+        return name;
+    }
+
+    private static boolean equal(@Nullable String a, @Nullable String b) {
+        return a == null ? b == null : a.equalsIgnoreCase(b);
     }
 
     /**
@@ -509,6 +584,7 @@ public final class ScimSchemaModel {
         private final List<String> multiValued = new ArrayList<>();
         private final Map<String, Type> attributeTypes = new LinkedHashMap<>();
         private @Nullable List<String> nonString;
+        private final Map<String, String> aliases = new LinkedHashMap<>();
 
         private Builder() {
         }
@@ -656,6 +732,28 @@ public final class ScimSchemaModel {
          */
         public Builder nonStringAttributes(Collection<String> names) {
             nonString = new ArrayList<>(names);
+            return this;
+        }
+
+        /**
+         * Declares an attribute alias: a simple name that stands for another attribute name,
+         * e.g. {@code department} for
+         * {@code urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department}.
+         *
+         * @param alias  the alias, a simple attribute name
+         * @param target the attribute name the alias stands for (see {@link ScimPath})
+         * @return this builder
+         * @throws IllegalArgumentException if the alias is no simple attribute name
+         */
+        public Builder alias(String alias, String target) {
+            String name = alias.strip();
+            ScimPath path = ScimPath.parse(name);
+            if (path.schema() != null || path.type() != null || path.subAttribute() != null || path.hint() != null) {
+                throw new IllegalArgumentException("attribute alias '" + name + "' is no simple attribute name");
+            }
+            aliases.remove(name);
+            aliases.keySet().removeIf(k -> k.equalsIgnoreCase(name));
+            aliases.put(name, target.strip());
             return this;
         }
 

@@ -8,7 +8,7 @@ systems (temporary files, an in-process HTTP server or an in-memory HSQLDB datab
 |---|---|---|
 | [`csv`](csv) | `sample-csv` | Implementing all operations from scratch on top of the core API only: schema, filtering with `FilterEvaluator`, paging cookies, rename, error mapping, locking and atomic file updates. |
 | [`rest`](rest) | `sample-rest` | A connector for a proprietary JSON API using the REST helpers (`RestClient`, `Json`, `PageCookies`): filter push-down with client-side evaluation, read-modify-write updates, multi-valued attributes. |
-| [`scim`](scim) | `sample-scim-enterprise` | Customizing the generic `ScimConnector` through its protected hooks: object type mapping, the SCIM enterprise extension, derived attributes. |
+| [`scim`](scim) | `sample-scim-enterprise` | Configuring the generic `ScimConnector` for the SCIM enterprise extension (`scim.resourceTypes`, `scim.attributeAliases`), with a subclass only for a derived attribute. |
 | [`jdbc`](jdbc) | `sample-jdbc-softdelete` | Customizing the generic `JdbcConnector`: soft delete with a status column, extra search conditions, custom SQL via `execute`/`prepare`. |
 
 Build and test all samples from the `sdk` directory:

@@ -207,21 +207,53 @@ See the `rest` sample.
 
 ### SCIM 2.0 (`dirx-dxi-connector-sdk-scim`)
 
-`ScimConnector` is a complete SCIM 2.0 connector for Users and Groups. You can use it
-directly or extend it through its protected hooks: endpoint and object type mapping,
-attribute conversion, and request customization.
+`ScimConnector` is a complete SCIM 2.0 connector. Custom schemas, schema extensions and
+object types are configuration only: the mapping in DirX Identity uses attribute names that
+address SCIM attributes directly, and the connector takes the attribute types from a schema
+model. You can still extend it through its protected hooks for logic that is not mapping
+logic, for example derived attributes.
+
+Attribute names:
+
+| Name | SCIM attribute |
+|---|---|
+| `userName`, `name.givenName` | simple attribute, sub-attribute of a complex attribute |
+| `emails@work`, `addresses@home.locality` | `value` or another sub-attribute of the element with `type` `work` (`home`) |
+| `members.value` | the `value` of all elements of a multi-valued attribute |
+| `urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department` | attribute of a schema extension |
+| `employeeNumber{s}` | value sent as string; `{b}` boolean, `{n}` number |
+
+Resources are read with the same names. The schema model combines the RFC 7643 core
+schemas, the definitions discovered through `/ResourceTypes` and `/Schemas`, and the
+configured definitions. Values are converted by the attribute type, for example `active`
+is sent as JSON boolean.
 
 | Property | Meaning |
 |---|---|
+| `scim.resourceTypes` | Resource types of object types, for example `Account=Users;schema=urn:ietf:params:scim:schemas:core:2.0:User;extensions=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User` (also `requiredExtensions=`) |
+| `scim.attributeAliases` | Simple names for attribute names, for example `department=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department`; aliases apply on write, read, in filters and requested attributes |
 | `scim.endpoints` | Object type to endpoint mapping, for example `Account=/Users,Group=/Groups` |
+| `scim.discovery` | Schema discovery: `lazy` (default), `init` or `off` |
+| `scim.schemaDefinitions` | RFC 7643 `Schema` and `ResourceType` definitions, inline JSON or file paths |
+| `scim.attributeTypes` | Attribute type overrides, for example `costCenter=integer` |
 | `scim.multiValuedAttributes` | Attributes that are always sent as arrays |
-| `scim.nonStringAttributes` | Attributes sent as JSON booleans or numbers |
+| `scim.nonStringAttributes` | Attributes written unquoted in filters |
+| `scim.strictSchema` | Reject attributes unknown to the schema model |
+| `scim.inferValueTypes` | Send values of unknown attributes that look like booleans or numbers as such |
+| `scim.typedReplace` | PATCH of typed names: `filter` (default) or `removeAdd` |
 | `scim.createIdentifierAttribute` | Attribute that receives the identifier on create |
 | `scim.updateMethod` | `PATCH` (default) or `PUT` |
 | `scim.pageSize` | Default page size |
 | `scim.testPath` | Path used by `test()` |
+| `scim.contentType` | Content type of requests, `application/scim+json` (default) or `application/json` |
 
-The REST properties apply as well. See the `scim` sample.
+Some providers return invalid or incomplete data from `/Schemas`. Set `scim.discovery=off`
+for them; the connector then uses the built-in core schemas and, if needed, the definitions
+in `scim.schemaDefinitions` (for example a corrected copy of the provider's `/Schemas`
+response).
+
+The REST properties apply as well. See the `scim` sample for a configuration-only setup
+of the enterprise extension.
 
 ### JDBC (`dirx-dxi-connector-sdk-jdbc`)
 

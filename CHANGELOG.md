@@ -41,6 +41,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`emails[type eq "work" and value eq "x"]`), extension names are normalized to `urn:…:attr`,
   and hints `{b}`/`{n}` write values unquoted. New protected hook
   `filterTranslator(objectType)` resolves names and value types per object type.
+- `scim`: `scim.resourceTypes` defines object types by resource type
+  (`Account=Users;schema=urn:…:core:2.0:User;extensions=urn:…:enterprise:2.0:User`, also
+  `requiredExtensions=`), overriding discovered and defined resource types of the same name.
+- `scim`: `scim.attributeAliases` (`department=urn:…:enterprise:2.0:User:department`) maps
+  simple names to attribute names on write, read, in filters, requested attributes and the
+  other attribute properties; a name built from an alias keeps its type, sub-attribute and hint
+  (`workMail.primary` for `workMail=emails@work`). `ScimSchemaModel.Builder.alias` and
+  `ScimSchemaModel.readName` expose them.
 
 ### Changed
 
@@ -68,6 +76,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   object strings under the bare name (`emails`) only if that name is requested explicitly.
   Requested attributes are translated for the `attributes` parameter (`emails@work` becomes
   `emails`) and matched by canonical name.
+- `samples/scim`: the enterprise sample is configuration only (`scim.resourceTypes`,
+  `scim.attributeAliases`, `scim.createIdentifierAttribute`, see
+  `EnterpriseScimConnector.PROPERTIES`); the subclass only derives `displayName`. The
+  `manager` alias now addresses `manager.value` as defined by RFC 7643. The contract tests run
+  against the generic `ScimConnector` with this configuration.
 - `scim`: schema discovery adds up to two GET requests per connector instance; set
   `scim.discovery=off` for providers whose `/Schemas` returns invalid data.
 - Relicensed the SDK, connector template and samples from Apache-2.0 to

@@ -225,11 +225,39 @@ class ScimSchemaDiscoveryTest {
                 new String[] {ScimConnector.PROP_ATTRIBUTE_TYPES, "nickName"},
                 new String[] {ScimConnector.PROP_ATTRIBUTE_TYPES, "bad name=string"},
                 new String[] {ScimConnector.PROP_MULTI_VALUED, "x) or (y"},
-                new String[] {ScimConnector.PROP_ENDPOINTS, "User="})) {
+                new String[] {ScimConnector.PROP_ENDPOINTS, "User="},
+                new String[] {ScimConnector.PROP_RESOURCE_TYPES, "Account=Users"},
+                new String[] {ScimConnector.PROP_RESOURCE_TYPES, "Account=Users;schema=not a uri"},
+                new String[] {ScimConnector.PROP_RESOURCE_TYPES, "Account=Users;schema=" + ACME + ";color=red"},
+                new String[] {ScimConnector.PROP_RESOURCE_TYPES, "Account=Users;schema=" + ACME + ";extensions=x y"},
+                new String[] {ScimConnector.PROP_ATTRIBUTE_ALIASES, "a.b=userName"},
+                new String[] {ScimConnector.PROP_ATTRIBUTE_ALIASES, "dept"},
+                new String[] {ScimConnector.PROP_ATTRIBUTE_ALIASES, "dept=bad name"})) {
             ConnectorException e = assertThrows(ConnectorException.class, () -> connector(properties),
                     String.join("=", properties));
             assertEquals(ErrorCode.CONFIGURATION, e.getErrorCode(), e.getMessage());
             assertFalse(e.getMessage().isBlank());
         }
+    }
+
+    @Test
+    void configuresResourceTypesAndAliases() throws ConnectorException {
+        String enterprise = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
+        server.discovery(json(RESOURCE_TYPES), json(SCHEMAS));
+        connector(ScimConnector.PROP_RESOURCE_TYPES, "Account=/Users;schema=" + ScimConnector.USER_SCHEMA
+                        + ";extensions=" + enterprise + ";requiredExtensions=" + ACME,
+                ScimConnector.PROP_ATTRIBUTE_ALIASES, "costCenter=" + ACME + ":costCenter",
+                ScimConnector.PROP_ATTRIBUTE_TYPES, "costCenter=boolean");
+        assertEquals("Users", connector.endpoint("Account"));
+        assertEquals(List.of(ScimConnector.USER_SCHEMA, ACME), connector.schemas("Account"));
+        assertEquals(List.of(ScimConnector.USER_SCHEMA, ACME), connector.schemas("User"), "discovered User is kept");
+        assertTrue(connector.schema().objectClass("Account").isPresent());
+        assertEquals(ACME + ":costCenter eq true",
+                connector.filterTranslator("Account").translate(Filters.eq("costCenter", "TRUE")),
+                "aliases apply to the attribute types of the configuration");
+        ObjectNode resource = connector.toResource(new CreateRequest("Account", Identifier.of("a"), List.of(
+                Attribute.of("userName", "a"), Attribute.of(enterprise + ":department", "R&D"))));
+        assertEquals("[\"" + ScimConnector.USER_SCHEMA + "\",\"" + ACME + "\",\"" + enterprise + "\"]",
+                resource.get("schemas").toString());
     }
 }

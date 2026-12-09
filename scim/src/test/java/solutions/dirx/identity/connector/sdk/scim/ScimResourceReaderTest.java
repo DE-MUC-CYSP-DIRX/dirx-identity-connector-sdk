@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.CreateRequest;
 import solutions.dirx.identity.connector.sdk.api.SearchRequest;
+import solutions.dirx.identity.connector.sdk.api.UpdateRequest;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
@@ -43,8 +44,10 @@ import solutions.dirx.identity.connector.sdk.api.model.Attribute;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.Filters;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
+import solutions.dirx.identity.connector.sdk.api.model.Modification;
 import solutions.dirx.identity.connector.sdk.rest.Json;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /** Read path: attribute names of resources, requested attributes and filters. */
 class ScimResourceReaderTest {
@@ -97,9 +100,11 @@ class ScimResourceReaderTest {
                 .connection(ConnectionSettings.builder().url(server.baseUri().toString()).build())
                 .property("maxRetries", "0")
                 .property(ScimConnector.PROP_DISCOVERY, "off");
+        Map<String, List<String>> values = new LinkedHashMap<>();
         for (int i = 0; i < properties.length; i += 2) {
-            config.property(properties[i], properties[i + 1]);
+            values.computeIfAbsent(properties[i], k -> new ArrayList<>()).add(properties[i + 1]);
         }
+        values.forEach((name, v) -> config.property(name, v.toArray(String[]::new)));
         connector = new ScimConnector();
         connector.init(ConnectorContext.of("test", config.build()));
         return connector;
@@ -229,5 +234,43 @@ class ScimResourceReaderTest {
         connector.search(SearchRequest.read("User", user.identifier())
                 .withAttributesToGet(Set.of(ENTERPRISE + ":department")), found::add);
         assertEquals(List.of("R&D"), found.getFirst().attribute(ENTERPRISE + ":department").orElseThrow().values());
+    }
+
+    @Test
+    void aliasesApplyOnWriteReadFilterAndRequestedAttributes() throws ConnectorException {
+        connector(ScimConnector.PROP_ATTRIBUTE_ALIASES, "workMail=emails@work",
+                ScimConnector.PROP_ATTRIBUTE_ALIASES, "dept=" + ENTERPRISE + ":department");
+        connector.create(new CreateRequest("User", Identifier.of("jdoe"), List.of(Attribute.of("userName", "jdoe"),
+                Attribute.of("workMail", "w@example.com"), Attribute.of("workMail.primary", "true"),
+                Attribute.of("dept", "R&D"))));
+        ObjectNode stored = server.users().values().iterator().next();
+        assertEquals("[{\"type\":\"work\",\"value\":\"w@example.com\",\"primary\":true}]",
+                stored.get("emails").toString());
+        assertEquals("R&D", stored.path(ENTERPRISE).path("department").asString());
+
+        List<ConnectorObject> found = new ArrayList<>();
+        connector.search(SearchRequest.of("User", Filters.eq("dept", "R&D")), found::add);
+        assertEquals(Set.of("userName", "workMail", "workMail.primary", "dept", "meta.resourceType"),
+                found.getFirst().attributes().stream().map(Attribute::name)
+                        .filter(n -> !n.startsWith("meta.") || n.equals("meta.resourceType"))
+                        .collect(java.util.stream.Collectors.toSet()));
+        String uri = URLDecoder.decode(server.requests.getLast().uri(), StandardCharsets.UTF_8);
+        assertTrue(uri.contains("filter=" + ENTERPRISE + ":department eq \"R&D\""), uri);
+
+        found.clear();
+        connector.search(SearchRequest.read("User", Identifier.of(stored.path("id").asString()))
+                .withAttributesToGet(Set.of("workMail", "dept")), found::add);
+        assertEquals(Set.of("workMail", "dept"),
+                found.getFirst().attributes().stream().map(Attribute::name).collect(java.util.stream.Collectors.toSet()));
+        uri = URLDecoder.decode(server.requests.getLast().uri(), StandardCharsets.UTF_8);
+        assertTrue(uri.contains("attributes=emails," + ENTERPRISE + ":department")
+                || uri.contains("attributes=" + ENTERPRISE + ":department,emails"), uri);
+
+        server.requests.clear();
+        connector.update(new UpdateRequest("User", Identifier.of(stored.path("id").asString()),
+                List.of(Modification.replace("workMail", "n@example.com"))));
+        assertTrue(server.requests.getFirst().body().contains("emails[type eq \\\"work\\\"].value"),
+                server.requests.getFirst().body());
+        assertEquals("n@example.com", server.users().values().iterator().next().get("emails").get(0).path("value").asString());
     }
 }

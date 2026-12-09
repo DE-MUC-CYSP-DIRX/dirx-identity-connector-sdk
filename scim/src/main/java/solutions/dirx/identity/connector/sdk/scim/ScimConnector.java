@@ -23,8 +23,10 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
@@ -89,6 +91,17 @@ import tools.jackson.databind.node.ObjectNode;
  * <tr><th>Property</th><th>Default</th><th>Meaning</th></tr>
  * <tr><td>{@value #PROP_ENDPOINTS}</td><td>{@code User=Users, Group=Groups}</td>
  *     <td>multi-valued {@code objectType=path} mappings; unmapped types use the type as path</td></tr>
+ * <tr><td>{@value #PROP_RESOURCE_TYPES}</td><td>{@code User} and {@code Group} of RFC 7643</td>
+ *     <td>multi-valued resource types of object types,
+ *         {@code objectType=endpoint;schema=uri[;extensions=uri,…][;requiredExtensions=uri,…]},
+ *         e.g. {@code Account=Users;schema=urn:ietf:params:scim:schemas:core:2.0:User;}
+ *         {@code extensions=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User}; they
+ *         override discovered and defined resource types of the same name</td></tr>
+ * <tr><td>{@value #PROP_ATTRIBUTE_ALIASES}</td><td>(none)</td>
+ *     <td>multi-valued {@code alias=name} mappings of simple names to attribute names, e.g.
+ *         {@code department=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department};
+ *         an alias applies on write, read, in filters and in requested attributes, also with a
+ *         type, sub-attribute or hint ({@code department{s}})</td></tr>
  * <tr><td>{@value #PROP_DISCOVERY}</td><td>{@code lazy}</td>
  *     <td>schema discovery through {@code /ResourceTypes} and {@code /Schemas}: {@code lazy} on the
  *         first operation that needs the schema model, {@code init} on {@link #init}, or
@@ -150,6 +163,10 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
 
     /** Property: object type to endpoint mappings. */
     public static final String PROP_ENDPOINTS = "scim.endpoints";
+    /** Property: resource types of object types ({@code objectType=endpoint;schema=uri;…}). */
+    public static final String PROP_RESOURCE_TYPES = "scim.resourceTypes";
+    /** Property: attribute aliases ({@code alias=name}). */
+    public static final String PROP_ATTRIBUTE_ALIASES = "scim.attributeAliases";
     /** Property: multi-valued attributes. */
     public static final String PROP_MULTI_VALUED = "scim.multiValuedAttributes";
     /** Property: attributes with non-string values in filters. */
@@ -219,9 +236,17 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         definitions.clear();
         adjustments.clear();
         model = null;
+        for (String spec : configuration.getList(PROP_RESOURCE_TYPES)) {
+            ScimResourceType type = resourceType(spec);
+            adjustments.add(b -> b.resourceType(type));
+        }
         for (String mapping : configuration.getList(PROP_ENDPOINTS)) {
             String[] pair = pair(PROP_ENDPOINTS, "objectType=path", mapping);
             adjustments.add(b -> b.endpoint(pair[0], pair[1]));
+        }
+        for (String mapping : configuration.getList(PROP_ATTRIBUTE_ALIASES)) {
+            String[] pair = pair(PROP_ATTRIBUTE_ALIASES, "alias=name", mapping);
+            adjustments.add(b -> b.alias(pair[0], pair[1]));
         }
         List<String> schemaDefinitions = configuration.getList(PROP_SCHEMA_DEFINITIONS);
         for (int i = 0; i < schemaDefinitions.size(); i++) {
@@ -295,6 +320,46 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
                     property + ": expected " + expected + " but got '" + mapping + "'");
         }
         return new String[] {key, value};
+    }
+
+    private static ScimResourceType resourceType(String spec) throws ConnectorException {
+        String expected = "objectType=endpoint;schema=uri[;extensions=uri,...][;requiredExtensions=uri,...]";
+        String[] parts = spec.split(";");
+        String[] head = pair(PROP_RESOURCE_TYPES, expected, parts[0]);
+        String schema = null;
+        Map<String, ScimResourceType.Extension> extensions = new LinkedHashMap<>();
+        try {
+            for (int i = 1; i < parts.length; i++) {
+                if (parts[i].isBlank()) {
+                    continue;
+                }
+                String[] option = pair(PROP_RESOURCE_TYPES, expected, parts[i]);
+                switch (option[0].toLowerCase(Locale.ROOT)) {
+                    case "schema" -> schema = option[1];
+                    case "extensions", "requiredextensions" -> {
+                        boolean required = option[0].equalsIgnoreCase("requiredExtensions");
+                        for (String uri : option[1].split(",")) {
+                            if (!uri.isBlank()) {
+                                String key = uri.strip().toLowerCase(Locale.ROOT);
+                                ScimResourceType.Extension old = extensions.get(key);
+                                extensions.put(key, new ScimResourceType.Extension(uri.strip(),
+                                        required || old != null && old.required()));
+                            }
+                        }
+                    }
+                    default -> throw new ConnectorException(ErrorCode.CONFIGURATION, PROP_RESOURCE_TYPES
+                            + ": unknown option '" + option[0] + "' in '" + spec + "', expected " + expected);
+                }
+            }
+            if (schema == null) {
+                throw new ConnectorException(ErrorCode.CONFIGURATION,
+                        PROP_RESOURCE_TYPES + ": missing schema in '" + spec + "', expected " + expected);
+            }
+            return new ScimResourceType(head[0], head[1], schema, List.copyOf(extensions.values()));
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION,
+                    PROP_RESOURCE_TYPES + ": '" + spec + "': " + e.getMessage(), e);
+        }
     }
 
     private static JsonNode readDefinitions(String value, int index) throws ConnectorException {

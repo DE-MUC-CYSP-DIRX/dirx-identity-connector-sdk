@@ -17,10 +17,10 @@
  */
 
 /**
- * Sample connector that customizes the generic {@link
- * solutions.dirx.identity.connector.sdk.scim.ScimConnector} through its protected hooks: it renames
- * object types, maps the SCIM enterprise extension to flat attribute names, and derives an
- * attribute on create.
+ * Sample SCIM connector for the enterprise user extension: the mapping (object type, extension
+ * attributes under flat names) is configuration of the generic {@link
+ * solutions.dirx.identity.connector.sdk.scim.ScimConnector}; a subclass derives an attribute on
+ * create through a protected hook.
  */
 @org.jspecify.annotations.NullMarked
 package solutions.dirx.identity.connector.sdk.samples.scim;
