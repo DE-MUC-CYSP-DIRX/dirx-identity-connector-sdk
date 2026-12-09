@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.Map;
 
+import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.Test;
 
 import solutions.dirx.identity.connector.sdk.api.Connector;
@@ -85,7 +86,7 @@ class ConnectorTestKitTest {
     void unsupportedOperationIsReported() throws ConnectorException {
         Connector minimal = new Connector() {
             @Override
-            public void init(ConnectorContext context) {
+            public void init(@NonNull ConnectorContext context) {
                 context.logger(getClass()).log(System.Logger.Level.INFO, "hello {0}", context.instanceName());
             }
 

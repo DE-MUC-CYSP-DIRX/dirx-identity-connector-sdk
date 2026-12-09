@@ -178,8 +178,7 @@ final class ScimResourceWriter {
      */
     JsonNode attributeValue(String attribute, List<Object> values) throws ConnectorException {
         Optional<AttributeInfo> info = model.attributeInfo(objectType, attribute);
-        boolean multi = info.isPresent() ? info.get().multiValued() || model.isMultiValued(objectType, attribute)
-                : values.size() > 1 || model.isMultiValued(objectType, attribute);
+        boolean multi = info.map(attributeInfo -> attributeInfo.multiValued() || model.isMultiValued(objectType, attribute)).orElseGet(() -> values.size() > 1 || model.isMultiValued(objectType, attribute));
         return shape(attribute, convert(attribute, values, info.orElse(null), 0), multi);
     }
 
@@ -200,7 +199,7 @@ final class ScimResourceWriter {
         if (sub != null) {
             Optional<AttributeInfo> info = top.flatMap(i -> i.subAttribute(sub));
             String name = attribute + "." + sub;
-            boolean multi = info.isPresent() ? info.get().multiValued() : values.size() > 1;
+            boolean multi = info.map(AttributeInfo::multiValued).orElseGet(() -> values.size() > 1);
             return shape(name, convert(name, values, info.orElse(null), 1), multi);
         }
         if (path.hasSelector()) {
@@ -232,13 +231,13 @@ final class ScimResourceWriter {
     }
 
     private JsonNode node(String name, Object value, @Nullable AttributeInfo info, int depth) throws ConnectorException {
-        if (value instanceof ComplexValue complex) {
+        if (value instanceof ComplexValue(List<Attribute> attributes)) {
             if (depth > 0) {
                 throw new ConnectorException(ErrorCode.INVALID_REQUEST,
                         "complex values of " + name + " cannot be nested deeper than one level");
             }
             ObjectNode object = Json.object();
-            for (Attribute sub : complex.attributes()) {
+            for (Attribute sub : attributes) {
                 Optional<AttributeInfo> subInfo = info == null ? Optional.empty() : info.subAttribute(sub.name());
                 String subName = subInfo.map(AttributeInfo::name).orElse(sub.name());
                 List<JsonNode> nodes = new ArrayList<>();
@@ -246,7 +245,7 @@ final class ScimResourceWriter {
                     nodes.add(node(name + "." + subName, v, subInfo.orElse(null), depth + 1));
                 }
                 if (!nodes.isEmpty()) {
-                    boolean multi = subInfo.isPresent() ? subInfo.get().multiValued() : nodes.size() > 1;
+                    boolean multi = subInfo.map(AttributeInfo::multiValued).orElseGet(() -> nodes.size() > 1);
                     object.set(subName, shape(name + "." + subName, nodes, multi));
                 }
             }

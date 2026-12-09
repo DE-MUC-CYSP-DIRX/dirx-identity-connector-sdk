@@ -22,15 +22,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Optional;
-import java.util.OptionalLong;
-import java.util.Set;
+import java.util.*;
+
 import org.jspecify.annotations.Nullable;
 import solutions.dirx.identity.connector.sdk.api.Connector;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
@@ -61,7 +54,6 @@ import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
 import solutions.dirx.identity.connector.sdk.api.model.ModificationApplier;
 import solutions.dirx.identity.connector.sdk.api.model.Schema;
-import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
 import solutions.dirx.identity.connector.sdk.api.model.Schema.ObjectClassInfo;
 import solutions.dirx.identity.connector.sdk.api.model.SearchScope;
 import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
@@ -371,8 +363,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
                         for (String uri : option[1].split(",")) {
                             if (!uri.isBlank()) {
                                 String key = uri.strip().toLowerCase(Locale.ROOT);
-                                ScimResourceType.Extension old = extensions.get(key);
-                                extensions.put(key, new ScimResourceType.Extension(uri.strip(),
+                                extensions.compute(key, (k, old) -> new ScimResourceType.Extension(uri.strip(),
                                         required || old != null && old.required()));
                             }
                         }
@@ -547,7 +538,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
      *
      * @return the client, available after {@link #init}
      */
-    protected final RestClient client() {
+    protected final @Nullable RestClient client() {
         return client;
     }
 
@@ -556,7 +547,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
      *
      * @return the configuration, available after {@link #init}
      */
-    protected final ConnectorConfiguration configuration() {
+    protected final @Nullable ConnectorConfiguration configuration() {
         return configuration;
     }
 
@@ -602,7 +593,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
      *
      * @return the filter translator, available after {@link #init}
      */
-    protected ScimFilterTranslator filterTranslator() {
+    protected @Nullable ScimFilterTranslator filterTranslator() {
         return filterTranslator;
     }
 
@@ -614,7 +605,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
      * @param objectType the object type
      * @return the filter translator
      */
-    protected ScimFilterTranslator filterTranslator(@Nullable String objectType) {
+    protected @Nullable ScimFilterTranslator filterTranslator(@Nullable String objectType) {
         ScimFilterTranslator t = filterTranslator();
         return t != filterTranslator ? t : translator(objectType);
     }
@@ -633,6 +624,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
 
     @Override
     public void test() throws ConnectorException {
+        assert testPath != null;
         requireClient().send(RestRequest.get(testPath).build());
     }
 
@@ -669,6 +661,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         } catch (IllegalArgumentException e) {
             throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
         }
+        assert type != null;
         String path = endpoint(type);
         JsonNode created = sendJson("POST", path, resource);
         String id = ScimResponses.requireResource(created, "POST " + path);
@@ -719,6 +712,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         if (createIdentifierAttribute != null && request.attribute(createIdentifierAttribute).isEmpty()) {
             attributes.add(Attribute.of(createIdentifierAttribute, request.identifier().value()));
         }
+        assert type != null;
         return writer(type).toResource(attributes, schemas(type));
     }
 
@@ -731,6 +725,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     public SearchResult search(SearchRequest request, ResultHandler handler) throws ConnectorException {
         RestClient c = requireClient();
         String type = request.objectType();
+        assert type != null;
         String path = endpoint(type);
         Set<String> projection = requestedAttributes(request);
         String attributes = projection.isEmpty() ? null : String.join(",", projection);
@@ -747,7 +742,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         }
         String filter;
         try {
-            filter = request.filter() == null ? null : filterTranslator(type).translate(request.filter());
+            filter = request.filter() == null ? null : Objects.requireNonNull(filterTranslator(type)).translate(request.filter());
         } catch (IllegalArgumentException e) {
             throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
         }
@@ -873,6 +868,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         }
         String type = request.objectType();
         String id = request.identifier().value();
+        assert type != null;
         String path = endpoint(type) + "/" + encodeId(id);
         ScimResourceWriter writer = writer(type);
         boolean user = isUser(type);
@@ -894,7 +890,9 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         } else if (replaceAttribute && others.stream().anyMatch(m -> m.path().hasSelector())) {
             sendReplaceAttribute(type, id, path, others, writer);
         } else if (!others.isEmpty()) {
-            ObjectNode patch = ScimPatch.build(others, writer, filterTranslator(type));
+            ScimFilterTranslator translator = filterTranslator(type);
+            assert translator != null;
+            ObjectNode patch = ScimPatch.build(others, writer, translator);
             if (ScimPatch.hasOperations(patch)) {
                 sendJson("PATCH", path, patch);
             }
@@ -977,18 +975,22 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
             }
         }
         if (!replace.isEmpty()) {
-            send("PATCH", path, ScimPatch.build(replace, writer, filterTranslator(type)), snapshot.etag());
+            ScimFilterTranslator translator = filterTranslator(type);
+            assert translator != null;
+            send("PATCH", path, ScimPatch.build(replace, writer, translator), snapshot.etag());
         }
     }
 
     /** Tells whether the final value of a single-valued complex attribute lacks sub-attributes it had. */
     private boolean dropsSubAttributes(String type, String attribute, Attribute before, Attribute after) {
         if (schemaModel().isMultiValued(type, attribute) || before.values().size() != 1
-                || after.values().size() != 1 || !(before.values().getFirst() instanceof ComplexValue old)
+                || after.values().size() != 1 || !(before.values().getFirst() instanceof ComplexValue(
+                List<Attribute> attributes
+        ))
                 || !(after.values().getFirst() instanceof ComplexValue now)) {
             return false;
         }
-        return old.attributes().stream().anyMatch(a -> now.attribute(a.name()).isEmpty());
+        return attributes.stream().anyMatch(a -> now.attribute(a.name()).isEmpty());
     }
 
     /** {@return the distinct top-level attributes of modifications, in order} */
@@ -1046,6 +1048,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
 
     @Override
     public void delete(DeleteRequest request) throws ConnectorException {
+        assert request.objectType() != null;
         requireClient().delete(endpoint(request.objectType()) + "/" + encodeId(request.identifier().value()));
     }
 

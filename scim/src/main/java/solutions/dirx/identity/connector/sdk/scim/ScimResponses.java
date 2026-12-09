@@ -53,7 +53,7 @@ final class ScimResponses {
      * @throws ConnectorException if the payload is malformed
      */
     static String requireResource(JsonNode node, String context) throws ConnectorException {
-        if (node == null || !node.isObject()) {
+        if (!node.isObject()) {
             throw malformed(context + " did not return a JSON object");
         }
         JsonNode id = node.path("id");
@@ -72,7 +72,7 @@ final class ScimResponses {
      * @throws ConnectorException if the payload is malformed
      */
     static List<JsonNode> resources(JsonNode page, long startIndex) throws ConnectorException {
-        if (page == null || !page.isObject()) {
+        if (!page.isObject()) {
             throw malformed("the list response is not a JSON object");
         }
         OptionalLong total = number(page, "totalResults");

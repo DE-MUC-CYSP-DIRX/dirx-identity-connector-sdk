@@ -310,9 +310,7 @@ public final class ScimSchemaModel {
      */
     public boolean isCoreSchema(@Nullable String objectType, String uri) {
         Optional<ScimResourceType> type = resourceType(objectType);
-        return type.isPresent()
-                ? type.get().schema().equalsIgnoreCase(uri)
-                : orderedResourceTypes.stream().anyMatch(t -> t.schema().equalsIgnoreCase(uri));
+        return type.map(scimResourceType -> scimResourceType.schema().equalsIgnoreCase(uri)).orElseGet(() -> orderedResourceTypes.stream().anyMatch(t -> t.schema().equalsIgnoreCase(uri)));
     }
 
     /**
@@ -335,7 +333,7 @@ public final class ScimSchemaModel {
         String sub = path.subAttribute();
         if (definition.isPresent()) {
             String name = definition.get().name();
-            attribute = uri.isEmpty() ? name : schemas.get(lower(uri.get())).uri() + ":" + name;
+            attribute = uri.map(s -> schemas.get(lower(s)).uri() + ":" + name).orElse(name);
             if (sub != null) {
                 String given = sub;
                 sub = definition.get().subAttribute(given).map(ScimAttributeDefinition::name).orElse(given);

@@ -92,7 +92,7 @@ public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCl
 
     @Override
     public void apply(HttpRequest.Builder request) throws ConnectorException {
-        request.setHeader("Authorization", "Bearer " + token().reveal());
+        request.setHeader("Authorization", "Bearer " + Objects.requireNonNull(token()).reveal());
     }
 
     @Override
@@ -119,7 +119,7 @@ public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCl
         }
     }
 
-    private SecretValue token() throws ConnectorException {
+    private @Nullable SecretValue token() throws ConnectorException {
         if (accessToken == null || !clock.instant().isBefore(expiresAt)) {
             fetchToken();
         }

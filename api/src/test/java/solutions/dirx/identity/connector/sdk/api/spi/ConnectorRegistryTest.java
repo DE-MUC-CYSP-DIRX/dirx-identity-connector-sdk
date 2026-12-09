@@ -29,6 +29,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.lang.module.ModuleFinder;
 import javax.tools.ToolProvider;
+
+import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import solutions.dirx.identity.connector.sdk.api.Connector;
@@ -41,7 +43,7 @@ class ConnectorRegistryTest {
     @ConnectorInfo(name = "dummy", version = "1.2", objectTypes = {"user", "group"})
     public static class DummyConnector implements Connector {
         @Override
-        public void init(ConnectorContext context) {
+        public void init(@NonNull ConnectorContext context) {
         }
 
         @Override
