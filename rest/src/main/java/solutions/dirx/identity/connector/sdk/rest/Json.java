@@ -18,17 +18,28 @@
 
 package solutions.dirx.identity.connector.sdk.rest;
 
+import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import org.jspecify.annotations.Nullable;
+import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
+import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
+import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
+import solutions.dirx.identity.connector.sdk.api.model.ModificationApplier;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.ObjectClassInfo;
 import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
+import solutions.dirx.identity.connector.sdk.api.model.ValueConversion;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -38,11 +49,15 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Conversion between JSON documents and SDK attributes.
  *
- * <p>JSON objects are flattened: nested object properties become attributes whose names are
- * joined with {@code '.'} (e.g. {@code name.givenName}). Arrays of scalars become multi-valued
- * attributes; arrays containing objects are kept as one JSON string value per element.
- * Numbers that fit into {@code Integer}/{@code Long} are converted to these types, other
- * numbers to their string form. {@code null} values and empty arrays are omitted.
+ * <p>JSON objects become {@link ComplexValue}s and arrays become multi-valued attributes, so
+ * {@code "emails":[{"value":"a@x","type":"work"}]} is the attribute {@code emails} with one
+ * complex value. Integral numbers become {@code Integer} or {@code Long}, other numbers
+ * {@code BigDecimal}. {@code null} values, empty arrays and empty objects are omitted. Arrays
+ * nested directly in arrays are kept as JSON strings.
+ *
+ * <p>In the other direction, {@link #toObject(Collection, ObjectClassInfo)} converts the values
+ * of described attributes with {@link ValueConversion} and writes multi-valued attributes as
+ * arrays. Without schema, only attributes (and sub-attributes) with several values become arrays.
  */
 public final class Json {
 
@@ -70,57 +85,56 @@ public final class Json {
     }
 
     /**
-     * Flattens a JSON object into attributes.
+     * Converts a JSON object into attributes.
      *
      * @param node    the object
      * @param exclude top-level property names to skip (case-sensitive), e.g. the id property
      * @return the attributes in document order
      */
     public static List<Attribute> toAttributes(@Nullable JsonNode node, String... exclude) {
-        Map<String, List<Object>> values = new LinkedHashMap<>();
+        List<Attribute> result = new ArrayList<>();
         if (node != null && node.isObject()) {
             List<String> excluded = List.of(exclude);
             for (Map.Entry<String, JsonNode> e : node.properties()) {
                 if (!excluded.contains(e.getKey())) {
-                    flatten(e.getKey(), e.getValue(), values);
+                    List<Object> values = values(e.getValue());
+                    if (!values.isEmpty()) {
+                        result.add(new Attribute(e.getKey(), values));
+                    }
                 }
             }
         }
-        List<Attribute> result = new ArrayList<>();
-        values.forEach((name, v) -> {
-            if (!v.isEmpty()) {
-                result.add(new Attribute(name, v));
-            }
-        });
         return result;
     }
 
-    private static void flatten(String name, JsonNode value, Map<String, List<Object>> out) {
-        if (value == null || value.isNull() || value.isMissingNode()) {
-            return;
-        }
-        if (value.isObject()) {
-            for (Map.Entry<String, JsonNode> e : value.properties()) {
-                flatten(name + "." + e.getKey(), e.getValue(), out);
-            }
-        } else if (value.isArray()) {
-            List<Object> list = out.computeIfAbsent(name, k -> new ArrayList<>());
+    private static List<Object> values(JsonNode value) {
+        List<Object> list = new ArrayList<>();
+        if (value.isArray()) {
             for (JsonNode element : value.values()) {
-                Object v = element.isContainer() ? MAPPER.writeValueAsString(element) : toValue(element);
+                Object v = element.isArray() ? MAPPER.writeValueAsString(element) : structured(element);
                 if (v != null) {
                     list.add(v);
                 }
             }
         } else {
-            Object v = toValue(value);
+            Object v = structured(value);
             if (v != null) {
-                out.computeIfAbsent(name, k -> new ArrayList<>()).add(v);
+                list.add(v);
             }
         }
+        return list;
+    }
+
+    private static @Nullable Object structured(JsonNode node) {
+        if (node.isObject()) {
+            ComplexValue c = new ComplexValue(toAttributes(node));
+            return c.isEmpty() ? null : c;
+        }
+        return toValue(node);
     }
 
     /**
-     * Converts a scalar JSON node into an attribute value.
+     * Converts a scalar JSON node into an attribute value. Containers become JSON strings.
      *
      * @param node the node
      * @return the value, or {@code null} for JSON {@code null}
@@ -138,6 +152,9 @@ public final class Json {
         if (node.isIntegralNumber() && node.canConvertToLong()) {
             return node.longValue();
         }
+        if (node.isNumber()) {
+            return node.decimalValue();
+        }
         if (node.isContainer()) {
             return MAPPER.writeValueAsString(node);
         }
@@ -145,8 +162,9 @@ public final class Json {
     }
 
     /**
-     * Converts an attribute value into a JSON node. Secrets are revealed; binary values are
-     * Base64 encoded.
+     * Converts an attribute value into a JSON node. Secrets are revealed, binary values are
+     * Base64 encoded, instants are ISO 8601 strings, and complex values become objects whose
+     * sub-attributes with several values are arrays.
      *
      * @param value the value
      * @return the node
@@ -159,25 +177,41 @@ public final class Json {
             case Boolean b -> f.booleanNode(b);
             case Integer i -> f.numberNode(i);
             case Long l -> f.numberNode(l);
+            case BigDecimal d -> f.numberNode(d);
+            case Instant i -> f.stringNode(i.toString());
             case byte[] bytes -> f.stringNode(Base64.getEncoder().encodeToString(bytes));
             case SecretValue s -> f.stringNode(s.reveal());
+            case ComplexValue c -> {
+                ObjectNode o = f.objectNode();
+                for (Attribute a : c.attributes()) {
+                    put(o, a.name(), a.values(), false);
+                }
+                yield o;
+            }
             case JsonNode n -> n;
             default -> f.stringNode(String.valueOf(value));
         };
     }
 
     /**
-     * Builds a JSON object from attributes, expanding dotted names into nested objects.
+     * Builds a JSON object from attributes, using a schema for value types and arrays.
      *
-     * @param attributes  the attributes
-     * @param multiValued tells whether an attribute (by name) is written as array even if it has
-     *                    a single value; attributes with several values are always arrays
+     * @param attributes the attributes
+     * @param schema     the object class, or {@code null}; attributes it does not describe are
+     *                   written as without schema
      * @return the object
+     * @throws ConnectorException {@code SCHEMA_VIOLATION} if a value does not fit the schema type
      */
-    public static ObjectNode toObject(Collection<Attribute> attributes, java.util.function.Predicate<String> multiValued) {
+    public static ObjectNode toObject(Collection<Attribute> attributes, @Nullable ObjectClassInfo schema)
+            throws ConnectorException {
         ObjectNode root = object();
         for (Attribute a : attributes) {
-            set(root, a.name(), a.values(), multiValued.test(a.name()));
+            Optional<AttributeInfo> info = schema == null ? Optional.empty() : schema.attribute(a.name());
+            if (info.isPresent()) {
+                put(root, a.name(), ValueConversion.convertAll(a.name(), a.values(), info.get()), info.get());
+            } else {
+                put(root, a.name(), a.values(), false);
+            }
         }
         return root;
     }
@@ -189,90 +223,86 @@ public final class Json {
      * @return the object
      */
     public static ObjectNode toObject(Collection<Attribute> attributes) {
-        return toObject(attributes, n -> false);
+        ObjectNode root = object();
+        for (Attribute a : attributes) {
+            put(root, a.name(), a.values(), false);
+        }
+        return root;
     }
 
     /**
-     * Applies modifications to a JSON object (e.g. for read-modify-write APIs). Dotted names
-     * address nested properties.
+     * Applies modifications to a JSON object, for read-modify-write APIs. The modifications follow
+     * RFC 7644 section 3.5.2 ({@link ModificationApplier}); properties they touch are rewritten as
+     * by {@link #toObject(Collection, ObjectClassInfo)}, all other properties stay unchanged.
      *
      * @param target        the object to modify
      * @param modifications the modifications
-     * @param multiValued   tells whether an attribute is written as array
+     * @param schema        the object class, or {@code null}
+     * @throws ConnectorException as {@link ModificationApplier#apply}, or {@code SCHEMA_VIOLATION}
+     *                            if a value does not fit the schema type
      */
-    public static void apply(ObjectNode target, List<Modification> modifications,
-                             java.util.function.Predicate<String> multiValued) {
-        for (Modification m : modifications) {
-            switch (m.operation()) {
-                case REPLACE -> set(target, m.attributeName(), m.values(), multiValued.test(m.attributeName()));
-                case ADD -> {
-                    List<Object> merged = new ArrayList<>(current(target, m.attributeName()));
-                    for (Object v : m.values()) {
-                        if (!containsValue(merged, v)) {
-                            merged.add(v);
-                        }
-                    }
-                    set(target, m.attributeName(), merged, multiValued.test(m.attributeName()));
+    public static void apply(ObjectNode target, List<Modification> modifications, @Nullable ObjectClassInfo schema)
+            throws ConnectorException {
+        ConnectorObject current = new ConnectorObject(null, Identifier.of("json"), toAttributes(target));
+        ConnectorObject updated = ModificationApplier.apply(current, modifications, schema);
+        Set<String> touched = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        modifications.forEach(m -> touched.add(m.path().attribute()));
+        for (String name : touched) {
+            List<String> existing = new ArrayList<>();
+            target.propertyNames().forEach(p -> {
+                if (p.equalsIgnoreCase(name)) {
+                    existing.add(p);
                 }
-                case DELETE -> {
-                    if (m.values().isEmpty()) {
-                        set(target, m.attributeName(), List.of(), false);
-                    } else {
-                        List<Object> remaining = new ArrayList<>(current(target, m.attributeName()));
-                        remaining.removeIf(v -> containsValue(m.values(), v));
-                        set(target, m.attributeName(), remaining, multiValued.test(m.attributeName()));
-                    }
-                }
+            });
+            Optional<Attribute> value = updated.attribute(name);
+            String property = existing.isEmpty() ? value.map(Attribute::name).orElse(name) : existing.getFirst();
+            existing.stream().skip(1).forEach(target::remove);
+            if (value.isPresent()) {
+                ObjectNode rendered = toObject(List.of(new Attribute(property, value.get().values())), schema);
+                target.set(property, rendered.get(property));
+            } else {
+                target.remove(property);
             }
         }
     }
 
-    private static boolean containsValue(List<Object> list, Object v) {
-        String s = Attribute.asString(v);
-        return list.stream().anyMatch(x -> Objects.equals(Attribute.asString(x), s));
-    }
-
-    private static List<Object> current(ObjectNode root, String dotted) {
-        JsonNode node = root;
-        for (String part : splitPath(dotted)) {
-            node = node.path(part);
-        }
-        Map<String, List<Object>> values = new LinkedHashMap<>();
-        flatten("v", node, values);
-        return values.getOrDefault("v", List.of());
-    }
-
-    private static void set(ObjectNode root, String dotted, List<Object> values, boolean asArray) {
-        String[] parts = splitPath(dotted);
-        ObjectNode parent = root;
-        for (int i = 0; i < parts.length - 1; i++) {
-            JsonNode child = parent.get(parts[i]);
-            if (child == null || !child.isObject()) {
-                if (values.isEmpty()) {
-                    return;
-                }
-                child = parent.putObject(parts[i]);
-            }
-            parent = (ObjectNode) child;
-        }
-        String leaf = parts[parts.length - 1];
+    private static void put(ObjectNode parent, String name, List<Object> values, AttributeInfo info) {
         if (values.isEmpty()) {
-            parent.remove(leaf);
-        } else if (values.size() == 1 && !asArray) {
-            parent.set(leaf, toNode(values.getFirst()));
+            return;
+        }
+        if (!info.multiValued() && values.size() == 1) {
+            parent.set(name, node(values.getFirst(), info));
         } else {
-            ArrayNode array = parent.putArray(leaf);
+            ArrayNode array = parent.putArray(name);
+            values.forEach(v -> array.add(node(v, info)));
+        }
+    }
+
+    private static JsonNode node(Object value, AttributeInfo info) {
+        if (value instanceof ComplexValue c && info.isComplex()) {
+            ObjectNode o = object();
+            for (Attribute a : c.attributes()) {
+                Optional<AttributeInfo> sub = info.subAttribute(a.name());
+                if (sub.isPresent()) {
+                    put(o, a.name(), a.values(), sub.get());
+                } else {
+                    put(o, a.name(), a.values(), false);
+                }
+            }
+            return o;
+        }
+        return toNode(value);
+    }
+
+    private static void put(ObjectNode parent, String name, List<Object> values, boolean asArray) {
+        if (values.isEmpty()) {
+            return;
+        }
+        if (values.size() == 1 && !asArray) {
+            parent.set(name, toNode(values.getFirst()));
+        } else {
+            ArrayNode array = parent.putArray(name);
             values.forEach(v -> array.add(toNode(v)));
         }
-    }
-
-    private static String[] splitPath(String dotted) {
-        String[] parts = dotted.split("\\.", -1);
-        for (String part : parts) {
-            if (part.isEmpty()) {
-                throw new IllegalArgumentException("invalid attribute path: '" + dotted + "'");
-            }
-        }
-        return parts;
     }
 }

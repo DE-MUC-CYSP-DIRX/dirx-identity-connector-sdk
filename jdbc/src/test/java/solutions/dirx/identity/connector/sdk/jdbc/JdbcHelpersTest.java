@@ -83,7 +83,7 @@ class JdbcHelpersTest {
         ConnectorObject o = read("Account", "a1");
         assertEquals(17, o.attribute("AGE").orElseThrow().first().orElseThrow());
         assertEquals(Boolean.TRUE, o.attribute("ACTIVE").orElseThrow().first().orElseThrow());
-        assertEquals("12.5", o.firstString("BALANCE").orElseThrow());
+        assertEquals("12.50", o.firstString("BALANCE").orElseThrow());
         assertTrue(o.firstString("CREATED").isPresent());
 
         ConnectorException e = assertThrows(ConnectorException.class, () -> connector.create(
@@ -95,45 +95,58 @@ class JdbcHelpersTest {
     }
 
     @Test
-    void valueSpecificDeleteRequiresMatchingValue() throws ConnectorException {
+    void removeIsUnconditionalAndSelectorsAreRejected() throws ConnectorException {
         connector.create(new CreateRequest("Account", Identifier.of("u1"),
                 List.of(Attribute.of("GIVENNAME", "Alice"))));
 
         connector.update(new UpdateRequest("Account", Identifier.of("u1"),
-                List.of(Modification.add("GIVENNAME"))));
-        assertEquals("Alice", read("Account", "u1").firstString("GIVENNAME").orElseThrow());
-
-        ConnectorException rejected = assertThrows(ConnectorException.class, () -> connector.update(
-                new UpdateRequest("Account", Identifier.of("u1"),
-                        List.of(Modification.delete("GIVENNAME", "Bob"), Modification.replace("AGE", 42)))));
-        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, rejected.getErrorCode());
-        assertEquals("Alice", read("Account", "u1").firstString("GIVENNAME").orElseThrow());
-        assertTrue(read("Account", "u1").firstString("AGE").isEmpty());
-
-        connector.update(new UpdateRequest("Account", Identifier.of("u1"),
-                List.of(Modification.delete("GIVENNAME", "Alice"), Modification.replace("AGE", 42))));
+                List.of(Modification.remove("GIVENNAME"), Modification.replace("AGE", 42))));
         assertTrue(read("Account", "u1").firstString("GIVENNAME").isEmpty());
         assertEquals("42", read("Account", "u1").firstString("AGE").orElseThrow());
-        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, assertThrows(ConnectorException.class, () -> connector.update(
-                new UpdateRequest("Account", Identifier.of("u1"), List.of(Modification.delete("GIVENNAME", "Alice")))))
-                .getErrorCode());
-        assertEquals(ErrorCode.NOT_FOUND, assertThrows(ConnectorException.class, () -> connector.update(
-                new UpdateRequest("Account", Identifier.of("missing"), List.of(Modification.delete("GIVENNAME", "Alice")))))
-                .getErrorCode());
-        assertEquals(ErrorCode.SCHEMA_VIOLATION, assertThrows(ConnectorException.class, () -> connector.update(
-                new UpdateRequest("Account", Identifier.of("u1"), List.of(Modification.delete("GIVENNAME", "a", "b")))))
-                .getErrorCode());
+        connector.update(new UpdateRequest("Account", Identifier.of("u1"), List.of(Modification.remove("GIVENNAME"))));
 
         connector.update(new UpdateRequest("Account", Identifier.of("u1"),
-                List.of(Modification.replace("GIVENNAME", "Alice"), Modification.delete("GIVENNAME", "Alice"))));
-        assertTrue(read("Account", "u1").firstString("GIVENNAME").isEmpty());
-        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, assertThrows(ConnectorException.class, () -> connector.update(
+                List.of(Modification.add("GIVENNAME", "Bob"), Modification.add("GIVENNAME", "Carol"))));
+        assertEquals("Carol", read("Account", "u1").firstString("GIVENNAME").orElseThrow());
+
+        ConnectorException selector = assertThrows(ConnectorException.class, () -> connector.update(
                 new UpdateRequest("Account", Identifier.of("u1"),
-                        List.of(Modification.replace("GIVENNAME", "Alice"), Modification.delete("GIVENNAME", "Bob")))))
+                        List.of(Modification.removeValues("GIVENNAME", "Carol"), Modification.replace("AGE", 1)))));
+        assertEquals(ErrorCode.INVALID_REQUEST, selector.getErrorCode());
+        assertEquals("42", read("Account", "u1").firstString("AGE").orElseThrow());
+        assertEquals(ErrorCode.INVALID_REQUEST, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"), List.of(Modification.replace("GIVENNAME", "a", "b")))))
                 .getErrorCode());
-        connector.update(new UpdateRequest("Account", Identifier.of("u1"),
-                List.of(Modification.replace("GIVENNAME", "Alice"), Modification.delete("GIVENNAME"))));
-        assertTrue(read("Account", "u1").firstString("GIVENNAME").isEmpty());
+        assertEquals(ErrorCode.INVALID_REQUEST, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"), List.of(Modification.replace("GIVENNAME.x", "a")))))
+                .getErrorCode());
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("missing"), List.of(Modification.remove("GIVENNAME")))))
+                .getErrorCode());
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, assertThrows(ConnectorException.class, () -> connector.update(
+                new UpdateRequest("Account", Identifier.of("u1"), List.of(Modification.replace("SERIAL", 5)))))
+                .getErrorCode());
+    }
+
+    @Test
+    void decimalAndTimestampColumnsUseTypedValues() throws ConnectorException {
+        ObjectClassInfo account = connector.schema().objectClass("Account").orElseThrow();
+        assertEquals(solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeType.DECIMAL,
+                account.attribute("BALANCE").orElseThrow().type());
+        assertEquals(solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeType.DATE_TIME,
+                account.attribute("CREATED").orElseThrow().type());
+        connector.create(new CreateRequest("Account", Identifier.of("t1"), List.of(
+                Attribute.of("BALANCE", new java.math.BigDecimal("3.25")),
+                Attribute.of("CREATED", java.time.Instant.parse("2024-05-01T10:15:30Z")))));
+        ConnectorObject o = read("Account", "t1");
+        assertEquals(0, new java.math.BigDecimal("3.25").compareTo(
+                (java.math.BigDecimal) o.attribute("BALANCE").orElseThrow().first().orElseThrow()));
+        assertEquals(java.time.Instant.parse("2024-05-01T10:15:30Z"),
+                o.attribute("CREATED").orElseThrow().first().orElseThrow());
+        connector.update(new UpdateRequest("Account", Identifier.of("t1"),
+                List.of(Modification.replace("CREATED", "2024-06-01T00:00:00Z"))));
+        assertEquals(java.time.Instant.parse("2024-06-01T00:00:00Z"),
+                read("Account", "t1").attribute("CREATED").orElseThrow().first().orElseThrow());
     }
 
     @Test
@@ -258,7 +271,7 @@ class JdbcHelpersTest {
     void replacingTheKeyRenames() throws ConnectorException {
         connector.create(new CreateRequest("Group", Identifier.of("g1"), List.of(Attribute.of("description", "d"))));
         UpdateResult result = connector.update(new UpdateRequest("Group", Identifier.of("g1"),
-                List.of(Modification.replace("NAME", "g2"), Modification.delete("DESCRIPTION"))));
+                List.of(Modification.replace("NAME", "g2"), Modification.remove("DESCRIPTION"))));
         assertEquals(Identifier.of("g2"), result.identifier());
         ConnectorObject o = read("Group", "g2");
         assertTrue(o.attribute("DESCRIPTION").map(Attribute::isEmpty).orElse(true));

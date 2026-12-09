@@ -44,11 +44,18 @@ class CsvConnectorContractTest extends ConnectorContractTests {
         return new CsvConnector();
     }
 
+    /**
+     * The flat columns {@code name.givenName} and {@code name.familyName} hold the single-valued
+     * complex {@code name}; the JSON column {@code emails} holds every email element losslessly,
+     * so the structured contract cases run.
+     */
     @Override
     protected ConnectorConfiguration configuration() {
         return MapConnectorConfiguration.builder()
                 .property(CsvConnector.PROP_FILE, dir.resolve("accounts.csv").toString())
-                .property(CsvConnector.PROP_COLUMNS, "id", "displayName", "mail", "groups")
+                .property(CsvConnector.PROP_COLUMNS, "id", "displayName", "mail", "groups", "name.givenName",
+                        "name.familyName", "emails", "roles")
+                .property(CsvConnector.PROP_JSON_COLUMNS, "emails")
                 .build();
     }
 

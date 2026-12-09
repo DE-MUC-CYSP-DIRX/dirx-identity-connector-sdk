@@ -76,6 +76,25 @@ public record JdbcColumn(String attributeName, String columnName, String quotedN
     }
 
     /**
+     * Tells whether the column holds timestamps, with or without time zone.
+     *
+     * @return {@code true} for timestamp types
+     */
+    public boolean isTimestamp() {
+        return sqlType == Types.TIMESTAMP || sqlType == Types.TIMESTAMP_WITH_TIMEZONE;
+    }
+
+    /**
+     * Returns a copy with another attribute name, for columns renamed by configuration.
+     *
+     * @param newAttributeName the attribute name
+     * @return the renamed column
+     */
+    public JdbcColumn withAttributeName(String newAttributeName) {
+        return new JdbcColumn(newAttributeName, columnName, quotedName, sqlType, nullable, generated, hasDefault);
+    }
+
+    /**
      * Tells whether the column holds binary data.
      *
      * @return {@code true} for binary types

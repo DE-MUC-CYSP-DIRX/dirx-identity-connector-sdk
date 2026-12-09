@@ -6,9 +6,9 @@ systems (temporary files, an in-process HTTP server or an in-memory HSQLDB datab
 
 | Sample | Connector name | Shows |
 |---|---|---|
-| [`csv`](csv) | `sample-csv` | Implementing all operations from scratch on top of the core API only: schema, filtering with `FilterEvaluator`, paging cookies, rename, error mapping, locking and atomic file updates. |
-| [`rest`](rest) | `sample-rest` | A connector for a proprietary JSON API using the REST helpers (`RestClient`, `Json`, `PageCookies`): filter push-down with client-side evaluation, read-modify-write updates, multi-valued attributes. |
-| [`scim`](scim) | `sample-scim-enterprise` | Customizing the generic `ScimConnector` through its protected hooks: object type mapping, the SCIM enterprise extension, derived attributes. |
+| [`csv`](csv) | `sample-csv` | Implementing all operations from scratch: schema, filtering with `FilterEvaluator`, updates with `ModificationApplier`, paging cookies, rename, error mapping, locking and atomic file updates. Column names are flat names (`name.givenName`, `emails@work`) mapped with the `flat` module; `csv.jsonColumns` lists columns with JSON object strings. A write the columns cannot represent fails with `SCHEMA_VIOLATION`. |
+| [`rest`](rest) | `sample-rest` | A connector for a proprietary JSON API using the REST helpers (`RestClient`, `Json`, `PageCookies`): filter push-down with client-side evaluation, read-modify-write updates with `Json.apply`, JSON objects as complex values. |
+| [`scim`](scim) | `sample-scim-enterprise` | Configuring the generic `ScimConnector` for the SCIM enterprise extension (`scim.resourceTypes`) with schema-qualified extension names such as `urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:employeeNumber`, with a subclass only for a derived attribute. |
 | [`jdbc`](jdbc) | `sample-jdbc-softdelete` | Customizing the generic `JdbcConnector`: soft delete with a status column, extra search conditions, custom SQL via `execute`/`prepare`. |
 
 Build and test all samples from the `sdk` directory:

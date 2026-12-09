@@ -28,18 +28,32 @@ import java.sql.Clob;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.sql.Types;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import org.jspecify.annotations.Nullable;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeType;
 import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
+import solutions.dirx.identity.connector.sdk.api.model.ValueConversion;
 
 /**
  * Converts between attribute values and JDBC values.
  *
- * <p>Attribute values are {@link String}, {@code byte[]}, {@link Boolean}, {@link Integer}, {@link Long}
- * or {@link SecretValue}. Strings written to numeric or boolean columns are parsed. Values read from
- * the database keep these types where possible; other types (decimals, dates, timestamps) are
+ * <p>Values written to a column are converted with {@link ValueConversion} to the column's
+ * {@linkplain #attributeType(JdbcColumn) attribute type}, so for example {@code "42"} is accepted
+ * for an integer column and {@code "true"} for a boolean column. {@link Instant}s are written to
+ * {@code TIMESTAMP WITH TIME ZONE} columns as {@link OffsetDateTime} and to {@code TIMESTAMP}
+ * columns as {@link LocalDateTime} in UTC. Values read from the database are {@link String},
+ * {@code byte[]}, {@link Boolean}, {@link Integer}, {@link Long}, {@link BigDecimal} or
+ * {@link Instant} (timestamps without time zone are read as UTC); other types (dates, times) are
  * returned as strings in their SQL literal form.
  */
 public final class JdbcValues {
@@ -48,43 +62,64 @@ public final class JdbcValues {
     }
 
     /**
+     * Returns the attribute type of a column: {@code BOOLEAN}, {@code BINARY}, {@code INTEGER}
+     * (up to {@code INTEGER}), {@code LONG} ({@code BIGINT}), {@code DECIMAL} (decimal and floating
+     * point types), {@code DATE_TIME} (timestamps) or {@code STRING}.
+     *
+     * @param column the column
+     * @return the attribute type
+     */
+    public static AttributeType attributeType(JdbcColumn column) {
+        if (column.isBoolean()) {
+            return AttributeType.BOOLEAN;
+        }
+        if (column.isBinary()) {
+            return AttributeType.BINARY;
+        }
+        if (column.isDecimal()) {
+            return AttributeType.DECIMAL;
+        }
+        if (column.isTimestamp()) {
+            return AttributeType.DATE_TIME;
+        }
+        return switch (column.sqlType()) {
+            case Types.TINYINT, Types.SMALLINT, Types.INTEGER -> AttributeType.INTEGER;
+            case Types.BIGINT -> AttributeType.LONG;
+            default -> AttributeType.STRING;
+        };
+    }
+
+    /**
      * Converts an attribute value to a statement parameter for a column.
      *
      * @param value  the attribute value, may be {@code null}
      * @param column the target column
      * @return the parameter value
-     * @throws ConnectorException {@link ErrorCode#SCHEMA_VIOLATION} if the value cannot be converted
+     * @throws ConnectorException {@link ErrorCode#SCHEMA_VIOLATION} if the value cannot be converted,
+     *                            {@link ErrorCode#INVALID_REQUEST} for a {@link ComplexValue}
      */
     public static @Nullable Object toParameter(@Nullable Object value, JdbcColumn column) throws ConnectorException {
         if (value == null) {
             return null;
         }
+        if (value instanceof ComplexValue) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST,
+                    "attribute " + column.attributeName() + " does not take complex values");
+        }
         if (value instanceof SecretValue secret) {
             return secret.reveal();
         }
-        if (!(value instanceof String s)) {
-            return value;
+        Object converted = ValueConversion.convert(column.attributeName(), value,
+                AttributeInfo.of(column.attributeName(), attributeType(column)));
+        if (converted instanceof Instant instant) {
+            return column.sqlType() == Types.TIMESTAMP_WITH_TIMEZONE
+                    ? OffsetDateTime.ofInstant(instant, ZoneOffset.UTC)
+                    : LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
         }
-        try {
-            if (column.isIntegral()) {
-                return Long.valueOf(s.strip());
-            }
-            if (column.isDecimal()) {
-                return new BigDecimal(s.strip());
-            }
-        } catch (NumberFormatException e) {
-            throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION,
-                    "attribute " + column.attributeName() + " requires a number: " + s, e);
+        if (converted instanceof Integer i && column.isIntegral()) {
+            return i.longValue();
         }
-        if (column.isBoolean()) {
-            String trimmed = s.strip();
-            if (!trimmed.equalsIgnoreCase("true") && !trimmed.equalsIgnoreCase("false")) {
-                throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION,
-                        "attribute " + column.attributeName() + " requires true or false: " + s);
-            }
-            return Boolean.valueOf(trimmed);
-        }
-        return s;
+        return converted;
     }
 
     /**
@@ -109,9 +144,15 @@ public final class JdbcValues {
                 case Short s -> (int) s;
                 case Byte b -> (int) b;
                 case byte[] bytes -> bytes;
-                case BigInteger bi -> bi.bitLength() < 64 ? (Object) bi.longValue() : bi.toString();
-                case BigDecimal bd -> fromDecimal(bd);
-                case Timestamp ts -> ts.toLocalDateTime().toString();
+                case BigInteger bi -> bi.bitLength() < 64 ? (Object) bi.longValue() : new BigDecimal(bi);
+                case BigDecimal bd -> bd;
+                case Double d -> Double.isFinite(d) ? new BigDecimal(d.toString()) : d.toString();
+                case Float f -> Float.isFinite(f) ? new BigDecimal(f.toString()) : f.toString();
+                case Timestamp ts -> ts.toLocalDateTime().toInstant(ZoneOffset.UTC);
+                case LocalDateTime ldt -> ldt.toInstant(ZoneOffset.UTC);
+                case OffsetDateTime odt -> odt.toInstant();
+                case ZonedDateTime zdt -> zdt.toInstant();
+                case Instant instant -> instant;
                 case Clob clob -> readClob(clob);
                 case Blob blob -> readBlob(blob);
                 default -> Attribute.asString(value);
@@ -119,18 +160,6 @@ public final class JdbcValues {
         } catch (IOException e) {
             throw new SQLException("cannot read LOB value", e);
         }
-    }
-
-    private static Object fromDecimal(BigDecimal value) {
-        BigDecimal stripped = value.stripTrailingZeros();
-        if (stripped.scale() <= 0) {
-            try {
-                return stripped.longValueExact();
-            } catch (ArithmeticException e) {
-                return stripped.toPlainString();
-            }
-        }
-        return stripped.toPlainString();
     }
 
     private static String readClob(Clob clob) throws SQLException, IOException {

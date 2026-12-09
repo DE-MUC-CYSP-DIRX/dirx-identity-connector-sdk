@@ -45,7 +45,9 @@ import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.FilterEvaluator;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
+import solutions.dirx.identity.connector.sdk.api.model.SearchFilter;
 import solutions.dirx.identity.connector.sdk.api.model.SearchScope;
+import solutions.dirx.identity.connector.sdk.api.model.StructureCheck;
 import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
 
 /**
@@ -60,6 +62,10 @@ import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
  *   <li>Remove operation interfaces your target system does not support.</li>
  *   <li>Adapt {@code ExampleConnectorContractTest}, ideally against a test instance of the target.</li>
  * </ol>
+ *
+ * <p>The target of this template stores only scalar values, so the connector rejects structured input
+ * (complex values, sub-attribute paths, element filters) with {@link StructureCheck}. Remove these
+ * checks if your target supports complex attributes, and map them as described in the developer guide.
  */
 @ConnectorInfo(name = "example", version = "1.0.0", displayName = "Example connector",
         description = "Template connector. Replace with a description of your connector.",
@@ -107,6 +113,7 @@ public class ExampleConnector implements Connector, CreateOp, UpdateOp, DeleteOp
     @Override
     public CreateResult create(CreateRequest request) throws ConnectorException {
         checkType(request.objectType());
+        StructureCheck.requireScalar(request);
         if (request.identifier() == null) {
             throw new ConnectorException(ErrorCode.INVALID_REQUEST, "An identifier is required");
         }
@@ -123,6 +130,7 @@ public class ExampleConnector implements Connector, CreateOp, UpdateOp, DeleteOp
     @Override
     public UpdateResult update(UpdateRequest request) throws ConnectorException {
         checkType(request.objectType());
+        StructureCheck.requireScalar(request);
         String id = request.identifier().value();
         try {
             Map<String, List<Object>> user = client().getUser(id);
@@ -149,6 +157,7 @@ public class ExampleConnector implements Connector, CreateOp, UpdateOp, DeleteOp
     @Override
     public SearchResult search(SearchRequest request, ResultHandler handler) throws ConnectorException {
         checkType(request.objectType());
+        StructureCheck.requireScalar(request);
         if (request.scope() == SearchScope.OBJECT && request.base() != null) {
             try {
                 ConnectorObject object = toObject(client().getUser(request.base().value()), request);
@@ -221,27 +230,45 @@ public class ExampleConnector implements Connector, CreateOp, UpdateOp, DeleteOp
         return builder.build();
     }
 
+    /** Applies a modification (RFC 7644): ADD of a present value and REMOVE of an absent one change nothing. */
     private static void apply(Map<String, List<Object>> user, Modification mod) throws ConnectorException {
-        String name = mod.attributeName();
+        String name = mod.path().attribute();
         List<Object> values = new ArrayList<>(user.getOrDefault(name, List.of()));
         switch (mod.operation()) {
-            case REPLACE -> values = new ArrayList<>(mod.values());
-            case ADD -> {
-                for (Object v : mod.values()) {
-                    if (values.contains(v)) {
-                        throw new ConnectorException(ErrorCode.ATTRIBUTE_OR_VALUE_EXISTS, "Value exists in " + name);
+            case REPLACE -> {
+                if (mod.path().selector() == null) {
+                    values.clear();
+                    values.addAll(mod.values());
+                } else {
+                    List<Object> matching = StructureCheck.matchingValues(values, mod.path().selector(), null);
+                    if (matching.isEmpty()) {
+                        throw noSuchAttribute(name);
                     }
-                    values.add(v);
+                    Object replacement = singleValue(name, mod);
+                    for (int i = 0; i < values.size(); i++) {
+                        if (matchesValue(mod.path().selector(), values.get(i))) {
+                            values.set(i, replacement);
+                        }
+                    }
                 }
             }
-            case DELETE -> {
-                if (!user.containsKey(name)) {
-                    throw new ConnectorException(ErrorCode.NO_SUCH_ATTRIBUTE, "No such attribute: " + name);
+            case ADD -> {
+                if (mod.path().selector() != null) {
+                    throw new ConnectorException(ErrorCode.INVALID_REQUEST, "ADD with a selector is not supported "
+                            + "for the scalar attribute " + name);
                 }
-                if (mod.values().isEmpty()) {
+                for (Object v : mod.values()) {
+                    if (!values.contains(v)) {
+                        values.add(v);
+                    }
+                }
+            }
+            case REMOVE -> {
+                SearchFilter selector = mod.path().selector();
+                if (selector == null) {
                     values.clear();
-                } else if (!values.removeAll(mod.values())) {
-                    throw new ConnectorException(ErrorCode.NO_SUCH_ATTRIBUTE, "No such value in " + name);
+                } else {
+                    values.removeAll(StructureCheck.matchingValues(values, selector, null));
                 }
             }
         }
@@ -250,5 +277,21 @@ public class ExampleConnector implements Connector, CreateOp, UpdateOp, DeleteOp
         } else {
             user.put(name, values);
         }
+    }
+
+    private static Object singleValue(String name, Modification mod) throws ConnectorException {
+        if (mod.values().size() != 1) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, "target " + name + " takes exactly one value");
+        }
+        return mod.values().getFirst();
+    }
+
+    private static boolean matchesValue(SearchFilter selector, Object value) {
+        return !StructureCheck.matchingValues(List.of(value), selector, null).isEmpty();
+    }
+
+    private static ConnectorException noSuchAttribute(String name) {
+        return new ConnectorException(ErrorCode.NO_SUCH_ATTRIBUTE, "no value of attribute " + name
+                + " matches the selector");
     }
 }

@@ -36,11 +36,16 @@ import solutions.dirx.identity.connector.sdk.test.ConnectorContractTests;
 
 class ScimConnectorContractTest extends ConnectorContractTests {
 
+    /** {@code roles} as multi-valued string, as the schema fixture of the structured tests expects. */
+    private static final String ROLES = "{\"id\": \"" + ScimConnector.USER_SCHEMA
+            + "\", \"attributes\": [{\"name\": \"roles\", \"type\": \"string\", \"multiValued\": true}]}";
     private static final FakeScimServer SERVER;
 
     static {
         try {
             SERVER = new FakeScimServer();
+            SERVER.model(ScimSchemaModel.builtIn().toBuilder()
+                    .definitions(solutions.dirx.identity.connector.sdk.rest.Json.mapper().readTree(ROLES)).build());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -61,6 +66,7 @@ class ScimConnectorContractTest extends ConnectorContractTests {
         return MapConnectorConfiguration.builder()
                 .connection(ConnectionSettings.builder().url(SERVER.baseUri().toString()).build())
                 .property(ScimConnector.PROP_CREATE_IDENTIFIER_ATTRIBUTE, "userName")
+                .property(ScimConnector.PROP_SCHEMA_DEFINITIONS, ROLES)
                 .build();
     }
 
@@ -72,13 +78,13 @@ class ScimConnectorContractTest extends ConnectorContractTests {
     @Override
     protected CreateRequest newObject(String suffix) {
         return new CreateRequest("User", Identifier.of("user-" + suffix), List.of(
-                Attribute.of("name.givenName", "Given " + suffix),
+                Attribute.of("title", "Title " + suffix),
                 Attribute.of("displayName", "User " + suffix)));
     }
 
     @Override
     protected List<String> verifiedAttributes(CreateRequest request) {
-        return List.of("name.givenName", "displayName");
+        return List.of("title", "displayName");
     }
 
     @Override

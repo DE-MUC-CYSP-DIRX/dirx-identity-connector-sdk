@@ -105,26 +105,43 @@ public record Schema(List<ObjectClassInfo> objectClasses) {
         /** {@link Long} values. */
         LONG,
         /** {@link SecretValue} values, for example passwords. */
-        SECRET
+        SECRET,
+        /** {@link java.math.BigDecimal} values. */
+        DECIMAL,
+        /** {@link java.time.Instant} values (RFC 7643 {@code dateTime}). */
+        DATE_TIME,
+        /** {@link ComplexValue} values with the sub-attributes of {@link AttributeInfo#subAttributes()}. */
+        COMPLEX
     }
 
     /**
-     * Describes one attribute of an object type.
+     * Describes one attribute of an object type, or one sub-attribute of a complex attribute. The
+     * characteristics have the meaning of RFC 7643 section 7. Mutability maps as follows:
+     * {@code readOnly} is neither creatable nor updatable, {@code immutable} is creatable but not
+     * updatable, {@code readWrite} is both, {@code writeOnly} is not readable.
      *
-     * @param name        the attribute name
-     * @param type        the value type
-     * @param multiValued whether more than one value is allowed
-     * @param required    whether a value is required on create
-     * @param creatable   whether the attribute can be set on create
-     * @param updatable   whether the attribute can be modified
-     * @param readable    whether the attribute is returned by searches
+     * @param name            the attribute name; fully qualified for schema extensions
+     * @param type            the value type
+     * @param multiValued     whether more than one value is allowed
+     * @param required        whether a value is required
+     * @param creatable       whether the attribute can be set on create
+     * @param updatable       whether the attribute can be modified
+     * @param readable        whether the attribute is returned by searches
+     * @param subAttributes   the sub-attributes of a {@link AttributeType#COMPLEX} attribute
+     * @param canonicalValues the canonical values, for example {@code work} and {@code home} for
+     *                        {@code emails.type}
+     * @param caseExact       whether string values are compared case-sensitively
      */
     public record AttributeInfo(String name, AttributeType type, boolean multiValued, boolean required,
-                                boolean creatable, boolean updatable, boolean readable) {
+                                boolean creatable, boolean updatable, boolean readable,
+                                List<AttributeInfo> subAttributes, List<String> canonicalValues,
+                                boolean caseExact) {
 
-        /** Validates the components. */
+        /** Validates and copies the components. */
         public AttributeInfo(String name, @Nullable AttributeType type, boolean multiValued, boolean required,
-                             boolean creatable, boolean updatable, boolean readable) {
+                             boolean creatable, boolean updatable, boolean readable,
+                             @Nullable List<AttributeInfo> subAttributes, @Nullable List<String> canonicalValues,
+                             boolean caseExact) {
             Objects.requireNonNull(name, "name");
             this.name = name;
             this.type = type == null ? AttributeType.STRING : type;
@@ -133,6 +150,28 @@ public record Schema(List<ObjectClassInfo> objectClasses) {
             this.creatable = creatable;
             this.updatable = updatable;
             this.readable = readable;
+            this.subAttributes = subAttributes == null ? List.of() : List.copyOf(subAttributes);
+            if (!this.subAttributes.isEmpty() && this.type != AttributeType.COMPLEX) {
+                throw new IllegalArgumentException("only complex attributes have sub-attributes: " + name);
+            }
+            this.canonicalValues = canonicalValues == null ? List.of() : List.copyOf(canonicalValues);
+            this.caseExact = caseExact;
+        }
+
+        /**
+         * Creates a description without sub-attributes and canonical values.
+         *
+         * @param name        the attribute name
+         * @param type        the value type
+         * @param multiValued whether more than one value is allowed
+         * @param required    whether a value is required
+         * @param creatable   whether the attribute can be set on create
+         * @param updatable   whether the attribute can be modified
+         * @param readable    whether the attribute is returned by searches
+         */
+        public AttributeInfo(String name, @Nullable AttributeType type, boolean multiValued, boolean required,
+                             boolean creatable, boolean updatable, boolean readable) {
+            this(name, type, multiValued, required, creatable, updatable, readable, null, null, false);
         }
 
         /**
@@ -147,12 +186,24 @@ public record Schema(List<ObjectClassInfo> objectClasses) {
         }
 
         /**
+         * Creates a single-valued complex attribute description.
+         *
+         * @param name          the attribute name
+         * @param subAttributes the sub-attributes
+         * @return the description
+         */
+        public static AttributeInfo complex(String name, AttributeInfo... subAttributes) {
+            return of(name, AttributeType.COMPLEX).withSubAttributes(subAttributes);
+        }
+
+        /**
          * Returns a copy that is multi-valued.
          *
          * @return the copy
          */
         public AttributeInfo asMultiValued() {
-            return new AttributeInfo(name, type, true, required, creatable, updatable, readable);
+            return new AttributeInfo(name, type, true, required, creatable, updatable, readable,
+                    subAttributes, canonicalValues, caseExact);
         }
 
         /**
@@ -161,7 +212,8 @@ public record Schema(List<ObjectClassInfo> objectClasses) {
          * @return the copy
          */
         public AttributeInfo asRequired() {
-            return new AttributeInfo(name, type, multiValued, true, creatable, updatable, readable);
+            return new AttributeInfo(name, type, multiValued, true, creatable, updatable, readable,
+                    subAttributes, canonicalValues, caseExact);
         }
 
         /**
@@ -170,7 +222,90 @@ public record Schema(List<ObjectClassInfo> objectClasses) {
          * @return the copy
          */
         public AttributeInfo asReadOnly() {
-            return new AttributeInfo(name, type, multiValued, required, false, false, true);
+            return new AttributeInfo(name, type, multiValued, required, false, false, true,
+                    subAttributes, canonicalValues, caseExact);
+        }
+
+        /**
+         * Returns a copy that is immutable (creatable but not updatable).
+         *
+         * @return the copy
+         */
+        public AttributeInfo asImmutable() {
+            return new AttributeInfo(name, type, multiValued, required, true, false, readable,
+                    subAttributes, canonicalValues, caseExact);
+        }
+
+        /**
+         * Returns a copy that compares string values case-sensitively.
+         *
+         * @return the copy
+         */
+        public AttributeInfo asCaseExact() {
+            return new AttributeInfo(name, type, multiValued, required, creatable, updatable, readable,
+                    subAttributes, canonicalValues, true);
+        }
+
+        /**
+         * Returns a copy with the given sub-attributes; the type becomes {@link AttributeType#COMPLEX}.
+         *
+         * @param subAttributes the sub-attributes
+         * @return the copy
+         */
+        public AttributeInfo withSubAttributes(AttributeInfo... subAttributes) {
+            return withSubAttributes(List.of(subAttributes));
+        }
+
+        /**
+         * Returns a copy with the given sub-attributes; the type becomes {@link AttributeType#COMPLEX}.
+         *
+         * @param subAttributes the sub-attributes
+         * @return the copy
+         */
+        public AttributeInfo withSubAttributes(List<AttributeInfo> subAttributes) {
+            return new AttributeInfo(name, AttributeType.COMPLEX, multiValued, required, creatable, updatable,
+                    readable, subAttributes, canonicalValues, caseExact);
+        }
+
+        /**
+         * Returns a copy with the given canonical values.
+         *
+         * @param values the canonical values
+         * @return the copy
+         */
+        public AttributeInfo withCanonicalValues(String... values) {
+            return new AttributeInfo(name, type, multiValued, required, creatable, updatable, readable,
+                    subAttributes, List.of(values), caseExact);
+        }
+
+        /**
+         * Returns a copy with another name.
+         *
+         * @param newName the name
+         * @return the copy
+         */
+        public AttributeInfo withName(String newName) {
+            return new AttributeInfo(newName, type, multiValued, required, creatable, updatable, readable,
+                    subAttributes, canonicalValues, caseExact);
+        }
+
+        /**
+         * Looks up a sub-attribute, ignoring case.
+         *
+         * @param subAttributeName the sub-attribute name
+         * @return the sub-attribute, or empty
+         */
+        public Optional<AttributeInfo> subAttribute(String subAttributeName) {
+            return subAttributes.stream().filter(a -> a.name().equalsIgnoreCase(subAttributeName)).findFirst();
+        }
+
+        /**
+         * Tells whether the attribute is complex.
+         *
+         * @return {@code true} for {@link AttributeType#COMPLEX}
+         */
+        public boolean isComplex() {
+            return type == AttributeType.COMPLEX;
         }
     }
 }

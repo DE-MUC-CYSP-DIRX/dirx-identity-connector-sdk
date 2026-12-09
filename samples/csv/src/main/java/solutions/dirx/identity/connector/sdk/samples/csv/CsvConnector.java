@@ -22,20 +22,22 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
-import org.jspecify.annotations.Nullable;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import org.jspecify.annotations.Nullable;
 
 import solutions.dirx.identity.connector.sdk.api.Connector;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
@@ -56,19 +58,42 @@ import solutions.dirx.identity.connector.sdk.api.UpdateRequest;
 import solutions.dirx.identity.connector.sdk.api.UpdateResult;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
+import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.AttributePath;
+import solutions.dirx.identity.connector.sdk.api.model.AttributeProjection;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.FilterEvaluator;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
+import solutions.dirx.identity.connector.sdk.api.model.ModificationApplier;
 import solutions.dirx.identity.connector.sdk.api.model.Schema;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.ObjectClassInfo;
 import solutions.dirx.identity.connector.sdk.api.model.SearchScope;
+import solutions.dirx.identity.connector.sdk.api.model.ValueConversion;
 import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
+import solutions.dirx.identity.connector.sdk.flat.FlatProjection;
 
 /**
  * Connector that stores objects of one type as rows of a CSV file. The first row holds the
  * column names; one column holds the identifier. Multiple values of an attribute are joined with
  * a value separator.
+ *
+ * <p>Column names are flat names of the {@code flat} module: {@code name.givenName} is the
+ * sub-attribute {@code givenName} of a single-valued complex attribute {@code name},
+ * {@code emails@work} the {@code value} of the {@code work} element of the multi-valued complex
+ * attribute {@code emails}, and a column listed in {@value #PROP_JSON_COLUMNS} holds the elements
+ * of a multi-valued complex attribute as JSON object strings. Other columns are multi-valued
+ * string attributes. {@link FlatProjection#deriveSchema} derives the structured schema from the
+ * columns. Reads convert the row with {@link FlatProjection#toStructured(String, List)};
+ * filters are evaluated with {@link FilterEvaluator} on the structured object. Creates and
+ * updates apply the request with {@link ModificationApplier} to the structured object and write
+ * it back with {@link FlatProjection#toFlat(String, List, java.util.Collection)}. A write whose
+ * result the columns cannot hold (for example two {@code work} emails for an
+ * {@code emails@work} column) fails with {@link ErrorCode#SCHEMA_VIOLATION} and leaves the file
+ * unchanged.
  *
  * <p>Configuration properties:
  * <ul>
@@ -78,6 +103,7 @@ import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
  * <li>{@value #PROP_SEPARATOR}: field separator, default {@code ,}</li>
  * <li>{@value #PROP_VALUE_SEPARATOR}: separator of multiple values, default {@code |}</li>
  * <li>{@value #PROP_COLUMNS}: columns used to create the file if it does not exist</li>
+ * <li>{@value #PROP_JSON_COLUMNS}: columns holding JSON object strings (multi-valued)</li>
  * </ul>
  *
  * <p>Every operation reads the whole file, and every write replaces it atomically. This keeps
@@ -99,15 +125,22 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
     public static final String PROP_VALUE_SEPARATOR = "csv.valueSeparator";
     /** Property: columns of a new file (multi-valued). */
     public static final String PROP_COLUMNS = "csv.columns";
+    /** Property: columns holding JSON object strings (multi-valued). */
+    public static final String PROP_JSON_COLUMNS = "csv.jsonColumns";
 
     private static final Map<Path, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
+    private static final Identifier NEW_OBJECT = Identifier.of("new");
+    private static final int MOVE_ATTEMPTS = 20;
+    private static final long MOVE_RETRY_MILLIS = 25;
 
     private Path file;
     private String objectType;
     private String idColumn;
     private String valueSeparator;
+    private List<String> jsonColumns;
     private CsvFormat format;
     private ReentrantLock lock;
+    private volatile @Nullable Layout layout;
 
     /** Creates an uninitialized connector. */
     public CsvConnector() {
@@ -121,6 +154,11 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
         objectType = config.get(PROP_OBJECT_TYPE).orElse("Account");
         idColumn = config.get(PROP_ID_COLUMN).orElse("id");
         valueSeparator = config.get(PROP_VALUE_SEPARATOR).orElse("|");
+        jsonColumns = config.getList(PROP_JSON_COLUMNS).stream()
+                .flatMap(v -> java.util.Arrays.stream(v.split(",")))
+                .map(String::strip)
+                .filter(v -> !v.isEmpty())
+                .toList();
         String separator = config.get(PROP_SEPARATOR).orElse(",");
         if (separator.length() != 1 || valueSeparator.isEmpty()) {
             throw new ConnectorException(ErrorCode.CONFIGURATION,
@@ -142,6 +180,7 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
                 throw new ConnectorException(ErrorCode.CONFIGURATION,
                         PROP_COLUMNS + " does not contain the identifier column " + idColumn);
             }
+            layout(columns);
             withLock(() -> {
                 if (!Files.exists(file)) {
                     write(new Table(columns, new ArrayList<>()));
@@ -158,18 +197,12 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
 
     @Override
     public void test() throws ConnectorException {
-        withLock(this::read);
+        layout(withLock(this::read).columns());
     }
 
     @Override
     public Schema schema() throws ConnectorException {
-        Table table = withLock(this::read);
-        List<Schema.AttributeInfo> attributes = new ArrayList<>();
-        for (String column : table.columns()) {
-            Schema.AttributeInfo info = Schema.AttributeInfo.of(column, Schema.AttributeType.STRING);
-            attributes.add(column.equalsIgnoreCase(idColumn) ? info.asRequired() : info.asMultiValued());
-        }
-        return Schema.of(Schema.ObjectClassInfo.of(objectType, attributes.toArray(Schema.AttributeInfo[]::new)));
+        return Schema.of(layout(withLock(this::read).columns()).objectClass());
     }
 
     @Override
@@ -177,24 +210,31 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
         checkType(request.objectType());
         return withLock(() -> {
             Table table = read();
-            String[] row = new String[table.columns().size()];
-            Arrays.fill(row, "");
+            Layout l = layout(table.columns());
+            List<Modification> modifications = new ArrayList<>();
             for (Attribute attribute : request.attributes()) {
-                row[table.column(attribute.name())] = join(attribute.values());
+                l.requireAttribute(attribute.name());
+                if (!attribute.values().isEmpty()) {
+                    modifications.add(new Modification(Modification.Operation.REPLACE,
+                            AttributePath.of(attribute.name()), attribute.values()));
+                }
             }
-            int idIndex = table.column(idColumn);
             if (request.identifier() != null) {
-                row[idIndex] = request.identifier().value();
+                modifications.add(new Modification(Modification.Operation.REPLACE,
+                        AttributePath.of(l.idAttribute()), List.of(request.identifier().value())));
             }
-            if (row[idIndex].isEmpty()) {
+            ConnectorObject object = ModificationApplier.apply(
+                    new ConnectorObject(objectType, NEW_OBJECT, List.of()), modifications, l.objectClass());
+            String id = object.firstString(l.idAttribute()).orElse("");
+            if (id.isEmpty()) {
                 throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, "identifier is missing");
             }
-            if (table.find(row[idIndex]) >= 0) {
-                throw new ConnectorException(ErrorCode.ALREADY_EXISTS, row[idIndex] + " already exists");
+            if (table.find(id) >= 0) {
+                throw new ConnectorException(ErrorCode.ALREADY_EXISTS, id + " already exists");
             }
-            table.rows().add(Arrays.asList(row));
+            table.rows().add(toRow(l, object));
             write(table);
-            return CreateResult.of(Identifier.of(row[idIndex]));
+            return CreateResult.of(Identifier.of(id));
         });
     }
 
@@ -202,13 +242,15 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
     public SearchResult search(SearchRequest request, ResultHandler handler) throws ConnectorException {
         checkType(request.objectType());
         Table table = withLock(this::read);
+        Layout l = layout(table.columns());
         List<ConnectorObject> matches = new ArrayList<>();
         for (List<String> row : table.rows()) {
-            ConnectorObject object = toObject(table, row, request);
+            ConnectorObject object = toObject(l, row);
             boolean inBase = request.base() == null || request.scope() != SearchScope.OBJECT
                     || object.identifier().value().equalsIgnoreCase(request.base().value());
-            if (inBase && (request.filter() == null || FilterEvaluator.matches(request.filter(), object))) {
-                matches.add(object);
+            if (inBase && (request.filter() == null
+                    || FilterEvaluator.matches(request.filter(), object, l.objectClass()))) {
+                matches.add(AttributeProjection.project(object, request.attributesToGet()));
             }
         }
         int offset = parseCookie(request.pageCookie());
@@ -226,38 +268,26 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
         checkType(request.objectType());
         return withLock(() -> {
             Table table = read();
+            Layout l = layout(table.columns());
             int rowIndex = table.find(request.identifier().value());
             if (rowIndex < 0) {
                 throw new ConnectorException(ErrorCode.NOT_FOUND, request.identifier() + " not found");
             }
-            List<String> row = new ArrayList<>(table.rows().get(rowIndex));
-            int idIndex = table.column(idColumn);
-            for (Modification mod : request.modifications()) {
-                int col = table.column(mod.attributeName());
-                List<String> current = split(row.get(col));
-                List<String> values = mod.values().stream().map(Attribute::asString).toList();
-                List<String> updated = switch (mod.operation()) {
-                    case REPLACE -> values;
-                    case ADD -> {
-                        List<String> result = new ArrayList<>(current);
-                        values.stream().filter(v -> !result.contains(v)).forEach(result::add);
-                        yield result;
-                    }
-                    case DELETE -> values.isEmpty() ? List.of()
-                            : current.stream().filter(v -> !values.contains(v)).toList();
-                };
-                if (col == idIndex && updated.size() != 1) {
-                    throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, idColumn + " requires exactly one value");
-                }
-                row.set(col, join(updated));
+            for (Modification modification : request.modifications()) {
+                l.requireAttribute(modification.path().attribute());
             }
-            String oldId = table.rows().get(rowIndex).get(idIndex);
-            String newId = row.get(idIndex);
+            ConnectorObject current = toObject(l, table.rows().get(rowIndex));
+            ConnectorObject updated = ModificationApplier.apply(current, request.modifications(), l.objectClass());
+            String oldId = current.identifier().value();
+            String newId = updated.firstString(l.idAttribute()).orElse("");
+            if (newId.isEmpty()) {
+                throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, idColumn + " requires exactly one value");
+            }
             boolean renamed = !newId.equals(oldId);
             if (renamed && !newId.equalsIgnoreCase(oldId) && table.find(newId) >= 0) {
                 throw new ConnectorException(ErrorCode.ALREADY_EXISTS, newId + " already exists");
             }
-            table.rows().set(rowIndex, row);
+            table.rows().set(rowIndex, toRow(l, updated));
             write(table);
             return renamed ? UpdateResult.renamed(Identifier.of(newId)) : UpdateResult.unchanged();
         });
@@ -278,17 +308,131 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
         });
     }
 
-    private ConnectorObject toObject(Table table, List<String> row, SearchRequest request) {
-        String id = row.get(table.column0(idColumn));
-        ConnectorObject.Builder builder = ConnectorObject.builder(objectType, Identifier.of(id));
-        for (int i = 0; i < table.columns().size(); i++) {
-            String name = table.columns().get(i);
-            List<String> values = split(row.get(i));
-            if (!values.isEmpty() && request.isRequested(name)) {
-                builder.attribute(name, values);
+    private Layout layout(List<String> columns) throws ConnectorException {
+        Layout current = layout;
+        if (current != null && current.columns().equals(columns)) {
+            return current;
+        }
+        Schema derived;
+        try {
+            derived = FlatProjection.deriveSchema(objectType, columns, jsonColumns);
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, "invalid columns of " + file + ": " + e.getMessage(), e);
+        }
+        ObjectClassInfo derivedClass = derived.objectClasses().getFirst();
+        String idAttribute = null;
+        List<AttributeInfo> attributes = new ArrayList<>();
+        for (AttributeInfo info : derivedClass.attributes()) {
+            if (info.name().equalsIgnoreCase(idColumn)) {
+                if (info.isComplex()) {
+                    throw new ConnectorException(ErrorCode.CONFIGURATION,
+                            "the identifier column " + idColumn + " must be a plain column");
+                }
+                idAttribute = info.name();
+                attributes.add(AttributeInfo.of(info.name(), Schema.AttributeType.STRING).asRequired());
+            } else {
+                attributes.add(info);
             }
         }
-        return builder.build();
+        if (idAttribute == null) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, file + " has no column " + idColumn);
+        }
+        ObjectClassInfo objectClass = new ObjectClassInfo(objectType, attributes);
+        FlatProjection projection = FlatProjection.create(Schema.of(objectClass), MapConnectorConfiguration.builder()
+                .property(FlatProjection.JSON_ATTRIBUTES, jsonColumns.toArray(String[]::new))
+                .build());
+        Layout created = new Layout(List.copyOf(columns), idIndex(columns), objectClass, idAttribute, projection);
+        layout = created;
+        return created;
+    }
+
+    private int idIndex(List<String> columns) {
+        for (int i = 0; i < columns.size(); i++) {
+            if (columns.get(i).equalsIgnoreCase(idColumn)) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private ConnectorObject toObject(Layout l, List<String> row) throws ConnectorException {
+        List<Attribute> structured = l.projection().toStructured(objectType, flatAttributes(l, row));
+        return new ConnectorObject(objectType, Identifier.of(row.get(l.idIndex())), structured);
+    }
+
+    private List<Attribute> flatAttributes(Layout l, List<String> row) {
+        List<Attribute> flat = new ArrayList<>();
+        for (int i = 0; i < l.columns().size(); i++) {
+            List<String> values = split(row.get(i));
+            if (!values.isEmpty()) {
+                flat.add(new Attribute(l.columns().get(i), List.<Object>copyOf(values)));
+            }
+        }
+        return flat;
+    }
+
+    /**
+     * Converts a structured object to a row and checks that reading the row gives the object
+     * back.
+     */
+    private List<String> toRow(Layout l, ConnectorObject object) throws ConnectorException {
+        List<Attribute> flat = l.projection().toFlat(objectType, object.attributes(), l.columns());
+        List<String> row = new ArrayList<>(l.columns().size());
+        for (String column : l.columns()) {
+            Optional<Attribute> attribute = flat.stream().filter(a -> a.name().equals(column)).findFirst();
+            row.add(attribute.isEmpty() ? "" : join(attribute.get().values()));
+        }
+        Map<String, List<String>> expected = normalized(object.attributes());
+        Map<String, List<String>> actual;
+        try {
+            actual = normalized(l.projection().toStructured(objectType, flatAttributes(l, row)));
+        } catch (ConnectorException e) {
+            throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, "the columns of " + file.getFileName()
+                    + " cannot hold the values: " + e.getMessage(), e);
+        }
+        for (String name : union(expected, actual)) {
+            if (!Objects.equals(expected.get(name), actual.get(name))) {
+                String display = object.attribute(name).map(Attribute::name).orElse(name);
+                throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, "the columns of " + file.getFileName()
+                        + " cannot hold the values of attribute " + display);
+            }
+        }
+        return row;
+    }
+
+    private static List<String> union(Map<String, List<String>> a, Map<String, List<String>> b) {
+        TreeMap<String, Boolean> names = new TreeMap<>();
+        a.keySet().forEach(k -> names.put(k, true));
+        b.keySet().forEach(k -> names.put(k, true));
+        return List.copyOf(names.keySet());
+    }
+
+    /** Attribute name (lower case) to the sorted canonical texts of its values; no empty values. */
+    private static Map<String, List<String>> normalized(List<Attribute> attributes) {
+        Map<String, List<String>> result = new TreeMap<>();
+        for (Attribute attribute : attributes) {
+            List<String> values = new ArrayList<>();
+            for (Object value : attribute.values()) {
+                String text = canonical(value);
+                if (!text.isEmpty()) {
+                    values.add(text);
+                }
+            }
+            if (!values.isEmpty()) {
+                result.computeIfAbsent(attribute.name().toLowerCase(Locale.ROOT), k -> new ArrayList<>())
+                        .addAll(values);
+            }
+        }
+        result.values().forEach(v -> v.sort(null));
+        return result;
+    }
+
+    private static String canonical(Object value) {
+        if (value instanceof ComplexValue complex) {
+            Map<String, List<String>> subs = normalized(complex.attributes());
+            return subs.isEmpty() ? "" : subs.toString();
+        }
+        return ValueConversion.toText(value);
     }
 
     private void checkType(String type) throws ConnectorException {
@@ -379,16 +523,39 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
                         format.write(out, row);
                     }
                 }
-                try {
-                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException e) {
-                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-                }
+                move(temp);
             } finally {
                 Files.deleteIfExists(temp);
             }
         } catch (IOException e) {
             throw new ConnectorException(ErrorCode.OTHER, "cannot write " + file + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Replaces the file. On Windows, a virus scanner or indexer may still hold the file that the
+     * previous write created; the move is retried for a short time.
+     */
+    private void move(Path temp) throws IOException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                try {
+                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+                }
+                return;
+            } catch (AccessDeniedException e) {
+                if (attempt >= MOVE_ATTEMPTS) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(MOVE_RETRY_MILLIS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
         }
     }
 
@@ -404,6 +571,17 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
     @FunctionalInterface
     private interface Action<T> {
         T run() throws ConnectorException;
+    }
+
+    /** The structured view of a header row. */
+    private record Layout(List<String> columns, int idIndex, ObjectClassInfo objectClass, String idAttribute,
+                          FlatProjection projection) {
+
+        void requireAttribute(String name) throws ConnectorException {
+            if (objectClass.attribute(name).isEmpty()) {
+                throw new ConnectorException(ErrorCode.NO_SUCH_ATTRIBUTE, "unknown attribute " + name);
+            }
+        }
     }
 
     private final class Table {
@@ -425,14 +603,6 @@ public class CsvConnector implements Connector, TestOp, SchemaOp, CreateOp, Sear
 
         List<List<String>> rows() {
             return rows;
-        }
-
-        int column(String name) throws ConnectorException {
-            Integer i = index.get(name.toLowerCase(Locale.ROOT));
-            if (i == null) {
-                throw new ConnectorException(ErrorCode.NO_SUCH_ATTRIBUTE, "unknown attribute " + name);
-            }
-            return i;
         }
 
         int column0(String name) {

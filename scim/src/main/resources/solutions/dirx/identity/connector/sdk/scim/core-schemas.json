@@ -1,0 +1,486 @@
+[
+  {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
+    ],
+    "id": "User",
+    "name": "User",
+    "endpoint": "/Users",
+    "schema": "urn:ietf:params:scim:schemas:core:2.0:User",
+    "schemaExtensions": [
+      {
+        "schema": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User",
+        "required": false
+      }
+    ]
+  },
+  {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
+    ],
+    "id": "Group",
+    "name": "Group",
+    "endpoint": "/Groups",
+    "schema": "urn:ietf:params:scim:schemas:core:2.0:Group"
+  },
+  {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:Schema"
+    ],
+    "id": "urn:ietf:params:scim:schemas:core:2.0:User",
+    "name": "User",
+    "attributes": [
+      {
+        "name": "userName",
+        "type": "string",
+        "required": true,
+        "uniqueness": "server"
+      },
+      {
+        "name": "name",
+        "type": "complex",
+        "subAttributes": [
+          {
+            "name": "formatted",
+            "type": "string"
+          },
+          {
+            "name": "familyName",
+            "type": "string"
+          },
+          {
+            "name": "givenName",
+            "type": "string"
+          },
+          {
+            "name": "middleName",
+            "type": "string"
+          },
+          {
+            "name": "honorificPrefix",
+            "type": "string"
+          },
+          {
+            "name": "honorificSuffix",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "displayName",
+        "type": "string"
+      },
+      {
+        "name": "nickName",
+        "type": "string"
+      },
+      {
+        "name": "profileUrl",
+        "type": "reference",
+        "referenceTypes": [
+          "external"
+        ]
+      },
+      {
+        "name": "title",
+        "type": "string"
+      },
+      {
+        "name": "userType",
+        "type": "string"
+      },
+      {
+        "name": "preferredLanguage",
+        "type": "string"
+      },
+      {
+        "name": "locale",
+        "type": "string"
+      },
+      {
+        "name": "timezone",
+        "type": "string"
+      },
+      {
+        "name": "active",
+        "type": "boolean"
+      },
+      {
+        "name": "password",
+        "type": "string",
+        "mutability": "writeOnly",
+        "returned": "never"
+      },
+      {
+        "name": "emails",
+        "type": "complex",
+        "multiValued": true,
+        "subAttributes": [
+          {
+            "name": "value",
+            "type": "string"
+          },
+          {
+            "name": "display",
+            "type": "string"
+          },
+          {
+            "name": "type",
+            "type": "string",
+            "canonicalValues": [
+              "work",
+              "home",
+              "other"
+            ]
+          },
+          {
+            "name": "primary",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "phoneNumbers",
+        "type": "complex",
+        "multiValued": true,
+        "subAttributes": [
+          {
+            "name": "value",
+            "type": "string"
+          },
+          {
+            "name": "display",
+            "type": "string"
+          },
+          {
+            "name": "type",
+            "type": "string",
+            "canonicalValues": [
+              "work",
+              "home",
+              "mobile",
+              "fax",
+              "pager",
+              "other"
+            ]
+          },
+          {
+            "name": "primary",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "ims",
+        "type": "complex",
+        "multiValued": true,
+        "subAttributes": [
+          {
+            "name": "value",
+            "type": "string"
+          },
+          {
+            "name": "display",
+            "type": "string"
+          },
+          {
+            "name": "type",
+            "type": "string",
+            "canonicalValues": [
+              "aim",
+              "gtalk",
+              "icq",
+              "xmpp",
+              "msn",
+              "skype",
+              "qq",
+              "yahoo"
+            ]
+          },
+          {
+            "name": "primary",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "photos",
+        "type": "complex",
+        "multiValued": true,
+        "subAttributes": [
+          {
+            "name": "value",
+            "type": "reference",
+            "referenceTypes": [
+              "external"
+            ]
+          },
+          {
+            "name": "display",
+            "type": "string"
+          },
+          {
+            "name": "type",
+            "type": "string",
+            "canonicalValues": [
+              "photo",
+              "thumbnail"
+            ]
+          },
+          {
+            "name": "primary",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "addresses",
+        "type": "complex",
+        "multiValued": true,
+        "subAttributes": [
+          {
+            "name": "formatted",
+            "type": "string"
+          },
+          {
+            "name": "streetAddress",
+            "type": "string"
+          },
+          {
+            "name": "locality",
+            "type": "string"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "postalCode",
+            "type": "string"
+          },
+          {
+            "name": "country",
+            "type": "string"
+          },
+          {
+            "name": "type",
+            "type": "string",
+            "canonicalValues": [
+              "work",
+              "home",
+              "other"
+            ]
+          },
+          {
+            "name": "primary",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "groups",
+        "type": "complex",
+        "multiValued": true,
+        "mutability": "readOnly",
+        "subAttributes": [
+          {
+            "name": "value",
+            "type": "string",
+            "mutability": "readOnly"
+          },
+          {
+            "name": "$ref",
+            "type": "reference",
+            "referenceTypes": [
+              "User",
+              "Group"
+            ],
+            "mutability": "readOnly"
+          },
+          {
+            "name": "display",
+            "type": "string",
+            "mutability": "readOnly"
+          },
+          {
+            "name": "type",
+            "type": "string",
+            "canonicalValues": [
+              "direct",
+              "indirect"
+            ],
+            "mutability": "readOnly"
+          }
+        ]
+      },
+      {
+        "name": "entitlements",
+        "type": "complex",
+        "multiValued": true,
+        "subAttributes": [
+          {
+            "name": "value",
+            "type": "string"
+          },
+          {
+            "name": "display",
+            "type": "string"
+          },
+          {
+            "name": "type",
+            "type": "string"
+          },
+          {
+            "name": "primary",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "roles",
+        "type": "complex",
+        "multiValued": true,
+        "subAttributes": [
+          {
+            "name": "value",
+            "type": "string"
+          },
+          {
+            "name": "display",
+            "type": "string"
+          },
+          {
+            "name": "type",
+            "type": "string"
+          },
+          {
+            "name": "primary",
+            "type": "boolean"
+          }
+        ]
+      },
+      {
+        "name": "x509Certificates",
+        "type": "complex",
+        "multiValued": true,
+        "subAttributes": [
+          {
+            "name": "value",
+            "type": "binary"
+          },
+          {
+            "name": "display",
+            "type": "string"
+          },
+          {
+            "name": "type",
+            "type": "string"
+          },
+          {
+            "name": "primary",
+            "type": "boolean"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:Schema"
+    ],
+    "id": "urn:ietf:params:scim:schemas:core:2.0:Group",
+    "name": "Group",
+    "attributes": [
+      {
+        "name": "displayName",
+        "type": "string"
+      },
+      {
+        "name": "members",
+        "type": "complex",
+        "multiValued": true,
+        "subAttributes": [
+          {
+            "name": "value",
+            "type": "string",
+            "mutability": "immutable"
+          },
+          {
+            "name": "$ref",
+            "type": "reference",
+            "referenceTypes": [
+              "User",
+              "Group"
+            ],
+            "mutability": "immutable"
+          },
+          {
+            "name": "display",
+            "type": "string",
+            "mutability": "readOnly"
+          },
+          {
+            "name": "type",
+            "type": "string",
+            "canonicalValues": [
+              "User",
+              "Group"
+            ],
+            "mutability": "immutable"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:Schema"
+    ],
+    "id": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User",
+    "name": "EnterpriseUser",
+    "attributes": [
+      {
+        "name": "employeeNumber",
+        "type": "string"
+      },
+      {
+        "name": "costCenter",
+        "type": "string"
+      },
+      {
+        "name": "organization",
+        "type": "string"
+      },
+      {
+        "name": "division",
+        "type": "string"
+      },
+      {
+        "name": "department",
+        "type": "string"
+      },
+      {
+        "name": "manager",
+        "type": "complex",
+        "subAttributes": [
+          {
+            "name": "value",
+            "type": "string"
+          },
+          {
+            "name": "$ref",
+            "type": "reference",
+            "referenceTypes": [
+              "User"
+            ]
+          },
+          {
+            "name": "displayName",
+            "type": "string",
+            "mutability": "readOnly"
+          }
+        ]
+      }
+    ]
+  }
+]

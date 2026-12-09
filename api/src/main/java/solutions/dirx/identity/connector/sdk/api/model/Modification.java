@@ -25,35 +25,41 @@ import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
 /**
- * A change of one attribute.
+ * A change of one attribute, with the semantics of the RFC 7644 section 3.5.2 PATCH operations.
+ * The target is an {@link AttributePath}; {@link ModificationApplier} documents the result of
+ * each operation per target.
  *
- * @param operation     the kind of change, not {@code null}
- * @param attributeName the attribute to change, not blank
- * @param values        the values to add, replace or delete; {@code null} is normalized to an
- *                      empty list. A {@link Operation#DELETE} without values removes the whole
- *                      attribute, a {@link Operation#REPLACE} without values clears it.
+ * <ul>
+ *   <li>{@link Operation#ADD} and {@link Operation#REPLACE} need at least one value.</li>
+ *   <li>{@link Operation#REMOVE} takes no values; removing specific values uses a selector, see
+ *       {@link #removeValues(String, Object...)}.</li>
+ * </ul>
+ *
+ * <p>The modifications of one update are applied in order, each to the result of the previous
+ * one, and atomically.
+ *
+ * @param operation the kind of change, not {@code null}
+ * @param path      the target, not {@code null}
+ * @param values    the values; {@code null} is normalized to an empty list
  */
-public record Modification(Operation operation, String attributeName, List<Object> values) {
+public record Modification(Operation operation, AttributePath path, List<Object> values) {
 
-    /** The kind of change. */
+    /** The kind of change (RFC 7644 section 3.5.2). */
     public enum Operation {
-        /** Adds values to the attribute. */
+        /** Adds values (RFC 7644 section 3.5.2.1). */
         ADD,
-        /** Replaces all values of the attribute. */
+        /** Replaces values (RFC 7644 section 3.5.2.3). */
         REPLACE,
-        /** Deletes the given values, or the whole attribute if no values are given. */
-        DELETE
+        /** Removes the target (RFC 7644 section 3.5.2.2). */
+        REMOVE
     }
 
     /** Validates and copies the components. */
-    public Modification(Operation operation, String attributeName, @Nullable List<Object> values) {
+    public Modification(Operation operation, AttributePath path, @Nullable List<Object> values) {
         Objects.requireNonNull(operation, "operation");
-        Objects.requireNonNull(attributeName, "attributeName");
-        if (attributeName.isBlank()) {
-            throw new IllegalArgumentException("attribute name must not be blank");
-        }
+        Objects.requireNonNull(path, "path");
         this.operation = operation;
-        this.attributeName = attributeName;
+        this.path = path;
         if (values == null || values.isEmpty()) {
             this.values = List.of();
         } else {
@@ -63,6 +69,12 @@ public record Modification(Operation operation, String attributeName, List<Objec
                 copy.add(v instanceof byte[] b ? b.clone() : v);
             }
             this.values = List.copyOf(copy);
+        }
+        if (operation == Operation.REMOVE && !this.values.isEmpty()) {
+            throw new IllegalArgumentException("REMOVE takes no values; use a selector to remove specific values");
+        }
+        if (operation != Operation.REMOVE && this.values.isEmpty()) {
+            throw new IllegalArgumentException(operation + " needs at least one value");
         }
     }
 
@@ -74,87 +86,138 @@ public record Modification(Operation operation, String attributeName, List<Objec
     /**
      * Creates an {@link Operation#ADD} modification.
      *
-     * @param name   the attribute name
-     * @param values the values to add
+     * @param path   the target in RFC 7644 notation, see {@link AttributePath#parse(String)}
+     * @param values the values to add, at least one
      * @return the modification
      */
-    public static Modification add(String name, @Nullable Object @Nullable ... values) {
-        return new Modification(Operation.ADD, name, values == null ? List.of() : Arrays.asList(values));
+    public static Modification add(String path, Object... values) {
+        return new Modification(Operation.ADD, AttributePath.parse(path), list(values));
+    }
+
+    /**
+     * Creates an {@link Operation#ADD} modification.
+     *
+     * @param path   the target
+     * @param values the values to add, at least one
+     * @return the modification
+     */
+    public static Modification add(AttributePath path, Object... values) {
+        return new Modification(Operation.ADD, path, list(values));
     }
 
     /**
      * Creates a {@link Operation#REPLACE} modification.
      *
-     * @param name   the attribute name
-     * @param values the new values
+     * @param path   the target in RFC 7644 notation
+     * @param values the new values, at least one
      * @return the modification
      */
-    public static Modification replace(String name, @Nullable Object @Nullable ... values) {
-        return new Modification(Operation.REPLACE, name, values == null ? List.of() : Arrays.asList(values));
+    public static Modification replace(String path, Object... values) {
+        return new Modification(Operation.REPLACE, AttributePath.parse(path), list(values));
     }
 
     /**
-     * Creates a {@link Operation#DELETE} modification.
+     * Creates a {@link Operation#REPLACE} modification.
      *
-     * @param name   the attribute name
-     * @param values the values to delete; none to delete the whole attribute
+     * @param path   the target
+     * @param values the new values, at least one
      * @return the modification
      */
-    public static Modification delete(String name, @Nullable Object @Nullable ... values) {
-        return new Modification(Operation.DELETE, name, values == null ? List.of() : Arrays.asList(values));
+    public static Modification replace(AttributePath path, Object... values) {
+        return new Modification(Operation.REPLACE, path, list(values));
+    }
+
+    /**
+     * Creates a {@link Operation#REMOVE} modification.
+     *
+     * @param path the target in RFC 7644 notation
+     * @return the modification
+     */
+    public static Modification remove(String path) {
+        return new Modification(Operation.REMOVE, AttributePath.parse(path), List.of());
+    }
+
+    /**
+     * Creates a {@link Operation#REMOVE} modification.
+     *
+     * @param path the target
+     * @return the modification
+     */
+    public static Modification remove(AttributePath path) {
+        return new Modification(Operation.REMOVE, path, List.of());
+    }
+
+    /**
+     * Creates a {@link Operation#REMOVE} modification of specific values of a multi-valued
+     * attribute. Scalars give the selector {@code value eq v1 or value eq v2}; complex values give
+     * {@code (s1 eq a and s2 eq b) or ...} over their scalar sub-attributes.
+     *
+     * @param attribute the multi-valued attribute
+     * @param values    the values to remove, at least one
+     * @return the modification
+     * @throws IllegalArgumentException for {@code byte[]}, secret or nested complex values
+     */
+    public static Modification removeValues(String attribute, Object... values) {
+        if (values.length == 0) {
+            throw new IllegalArgumentException("at least one value is required");
+        }
+        List<SearchFilter> alternatives = new ArrayList<>();
+        for (Object v : values) {
+            Objects.requireNonNull(v, "values must not be null");
+            if (v instanceof ComplexValue c) {
+                List<SearchFilter> terms = new ArrayList<>();
+                for (Attribute sub : c.attributes()) {
+                    for (Object sv : sub.values()) {
+                        terms.add(equalsTerm(sub.name(), sv));
+                    }
+                }
+                if (terms.isEmpty()) {
+                    throw new IllegalArgumentException("empty complex values cannot be selected");
+                }
+                alternatives.add(terms.size() == 1 ? terms.getFirst() : new SearchFilter.And(terms));
+            } else {
+                alternatives.add(equalsTerm("value", v));
+            }
+        }
+        SearchFilter selector = alternatives.size() == 1 ? alternatives.getFirst() : new SearchFilter.Or(alternatives);
+        return remove(new AttributePath(attribute, selector, null));
+    }
+
+    private static @Nullable List<Object> list(Object @Nullable [] values) {
+        return values == null ? null : Arrays.asList(values);
+    }
+
+    private static SearchFilter equalsTerm(String name, Object value) {
+        if (value instanceof byte[] || value instanceof ComplexValue || value instanceof SecretValue) {
+            throw new IllegalArgumentException("values of type " + value.getClass().getSimpleName()
+                    + " cannot be selected (" + name + ")");
+        }
+        return new SearchFilter.Equals(name, value);
     }
 
     /**
      * Tells whether this modification targets the given attribute, ignoring case.
      *
      * @param name the attribute name
-     * @return {@code true} if the names are equal ignoring case
+     * @return {@code true} if the attribute names are equal ignoring case
      */
     public boolean hasName(String name) {
-        return attributeName.equalsIgnoreCase(name);
-    }
-
-    /**
-     * Returns the values as an {@link Attribute}.
-     *
-     * @return the attribute
-     */
-    public Attribute asAttribute() {
-        return new Attribute(attributeName, values);
+        return path.hasAttribute(name);
     }
 
     @Override
     public boolean equals(Object o) {
-        if (this == o) {
-            return true;
-        }
-        if (!(o instanceof Modification other)
-                || operation != other.operation
-                || !attributeName.equals(other.attributeName)
-                || values.size() != other.values.size()) {
-            return false;
-        }
-        for (int i = 0; i < values.size(); i++) {
-            if (!Objects.deepEquals(values.get(i), other.values.get(i))) {
-                return false;
-            }
-        }
-        return true;
+        return o instanceof Modification other && operation == other.operation && path.equals(other.path)
+                && Attribute.valuesEqual(values, other.values);
     }
 
     @Override
     public int hashCode() {
-        int h = Objects.hash(operation, attributeName);
-        for (Object v : values) {
-            h = 31 * h + (v instanceof byte[] b ? Arrays.hashCode(b) : v.hashCode());
-        }
-        return h;
+        return 31 * Objects.hash(operation, path) + Attribute.valuesHash(values);
     }
 
     @Override
     public String toString() {
-        return operation + " " + attributeName + "=" + values.stream()
-                .map(v -> v instanceof byte[] b ? "<" + b.length + " bytes>" : String.valueOf(v))
-                .toList();
+        return operation + " " + path + (values.isEmpty() ? "" : "=" + values.stream().map(Attribute::render).toList());
     }
 }

@@ -257,7 +257,19 @@ public final class RestRequest {
          * @return this builder
          */
         public Builder json(JsonNode json) {
-            return body(Json.mapper().writeValueAsString(json), APPLICATION_JSON);
+            return json(json, APPLICATION_JSON);
+        }
+
+        /**
+         * Sets a JSON body with a specific content type, e.g. {@code application/scim+json}.
+         *
+         * @param json        the body
+         * @param contentType the content type
+         * @return this builder
+         */
+        public Builder json(JsonNode json, String contentType) {
+            Objects.requireNonNull(contentType, "contentType");
+            return body(Json.mapper().writeValueAsString(json), contentType);
         }
 
         /**

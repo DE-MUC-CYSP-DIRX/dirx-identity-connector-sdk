@@ -57,7 +57,7 @@ class SearchFilterTest {
             }
 
             @Override
-            public String equalTo(String attribute, String value) {
+            public String equalTo(String attribute, Object value) {
                 return attribute + " eq " + value;
             }
 

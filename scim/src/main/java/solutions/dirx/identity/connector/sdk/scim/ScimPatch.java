@@ -19,28 +19,22 @@
 package solutions.dirx.identity.connector.sdk.scim;
 
 import java.util.List;
-import java.util.function.Predicate;
-import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import java.util.Locale;
+import org.jspecify.annotations.Nullable;
+import solutions.dirx.identity.connector.sdk.api.ConnectorException;
+import solutions.dirx.identity.connector.sdk.api.model.AttributePath;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
 import solutions.dirx.identity.connector.sdk.rest.Json;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Builds SCIM PATCH requests (RFC 7644, section 3.5.2) and converts attribute values.
- *
- * <p>Complex values of multi-valued attributes (for example {@code emails}) are represented in
- * the SDK as JSON object strings such as <code>{"value":"a@example.com","type":"work"}</code>;
- * they are sent as JSON objects. The mapping of modifications is:
- * <ul>
- *   <li>{@code ADD} becomes an {@code add} operation;</li>
- *   <li>{@code REPLACE} becomes a {@code replace} operation, or {@code remove} without values;</li>
- *   <li>{@code DELETE} without values removes the attribute; with values of a multi-valued
- *       attribute, one {@code remove} operation with a value filter is created per value,
- *       e.g. {@code members[value eq "123"]}.</li>
- * </ul>
+ * Builds SCIM {@code PATCH} requests (RFC 7644, section 3.5.2). Each {@link Modification} becomes
+ * one operation, in order: {@code op} is {@code add}, {@code replace} or {@code remove}; {@code path}
+ * is the {@link AttributePath} in SCIM notation, with the literals of its selector converted to the
+ * schema type; {@code value} is one JSON value for single-valued targets and selector targets and
+ * an array for multi-valued targets; {@code remove} has no {@code value}. The provider applies the
+ * operations of one request atomically. Operations are not reordered, merged or emulated.
  */
 public final class ScimPatch {
 
@@ -51,100 +45,45 @@ public final class ScimPatch {
     }
 
     /**
-     * Builds a PATCH request body.
+     * Builds a PATCH request.
      *
-     * @param modifications the modifications
-     * @param multiValued   tells whether an attribute is multi-valued
+     * @param modifications the modifications, in order
+     * @param model         the schema model
+     * @param objectType    the object type, or {@code null}
      * @return the request body
+     * @throws ConnectorException {@code INVALID_REQUEST} for unsupported paths or value counts,
+     *                            {@code SCHEMA_VIOLATION} if a value does not fit the type
      */
-    public static ObjectNode build(List<Modification> modifications, Predicate<String> multiValued) {
-        ObjectNode body = Json.object();
-        body.putArray("schemas").add(PATCH_OP_SCHEMA);
-        ArrayNode ops = body.putArray("Operations");
+    public static ObjectNode build(List<Modification> modifications, ScimSchemaModel model, @Nullable String objectType)
+            throws ConnectorException {
+        return build(modifications, new ScimResourceWriter(model, objectType, false, false),
+                new ScimFilterTranslator(model, objectType));
+    }
+
+    static ObjectNode build(List<Modification> modifications, ScimResourceWriter writer,
+                            ScimFilterTranslator translator) throws ConnectorException {
+        ObjectNode patch = Json.object();
+        patch.putArray("schemas").add(PATCH_OP_SCHEMA);
+        ArrayNode operations = patch.putArray("Operations");
         for (Modification m : modifications) {
-            String path = m.attributeName();
-            boolean multi = multiValued.test(path);
-            switch (m.operation()) {
-                case ADD -> {
-                    if (!m.values().isEmpty()) {
-                        op(ops, "add", path).set("value", value(m.values(), multi));
-                    }
-                }
-                case REPLACE -> {
-                    if (m.values().isEmpty()) {
-                        op(ops, "remove", path);
-                    } else {
-                        op(ops, "replace", path).set("value", value(m.values(), multi));
-                    }
-                }
-                case DELETE -> {
-                    if (m.values().isEmpty() || !multi) {
-                        op(ops, "remove", path);
-                    } else {
-                        for (Object v : m.values()) {
-                            op(ops, "remove", path + "[value eq " + ScimFilterTranslator.quote(filterValue(v)) + "]");
-                        }
-                    }
-                }
-                default -> throw new IllegalStateException("unexpected operation " + m.operation());
+            AttributePath resolved = writer.resolve(m.path());
+            ObjectNode op = operations.addObject();
+            op.put("op", m.operation().name().toLowerCase(Locale.ROOT));
+            op.put("path", translator.path(resolved));
+            if (m.operation() != Modification.Operation.REMOVE) {
+                op.set("value", writer.patchValue(resolved, m.values()));
             }
         }
-        return body;
+        return patch;
     }
 
     /**
-     * Tells whether a PATCH body built by {@link #build} contains at least one operation.
+     * Tells whether a PATCH request has operations.
      *
-     * @param patch the PATCH request body
-     * @return {@code true} if {@code Operations} is a non-empty array
+     * @param patch the request body
+     * @return {@code true} if {@code Operations} is not empty
      */
     public static boolean hasOperations(ObjectNode patch) {
-        JsonNode ops = patch.path("Operations");
-        return ops.isArray() && !ops.isEmpty();
-    }
-
-    /**
-     * Converts a value to JSON. JSON object strings become objects.
-     *
-     * @param value the value
-     * @return the JSON node
-     */
-    public static JsonNode toNode(Object value) {
-        if (value instanceof String s && s.startsWith("{") && s.endsWith("}")) {
-            try {
-                JsonNode node = Json.mapper().readTree(s);
-                if (node.isObject()) {
-                    return node;
-                }
-            } catch (JacksonException e) {
-                // not JSON, send as string
-            }
-        }
-        return Json.toNode(value);
-    }
-
-    private static JsonNode value(List<Object> values, boolean multi) {
-        if (!multi && values.size() == 1) {
-            return toNode(values.getFirst());
-        }
-        ArrayNode array = Json.mapper().createArrayNode();
-        values.forEach(v -> array.add(toNode(v)));
-        return array;
-    }
-
-    private static String filterValue(Object value) {
-        JsonNode node = toNode(value);
-        if (node.isObject()) {
-            JsonNode v = node.path("value");
-            return v.isMissingNode() ? node.toString() : v.asString();
-        }
-        return Attribute.asString(value);
-    }
-
-    private static ObjectNode op(ArrayNode ops, String op, String path) {
-        ObjectNode node = ops.addObject();
-        node.put("op", op);
-        node.put("path", path);
-        return node;
+        return !patch.path("Operations").isEmpty();
     }
 }

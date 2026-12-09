@@ -32,7 +32,10 @@ import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -77,6 +80,12 @@ public final class RestClient implements AutoCloseable {
     public static final String PROP_REQUEST_TIMEOUT = "requestTimeout";
     /** Configuration property: maximum number of retries of retryable failures. */
     public static final String PROP_MAX_RETRIES = "maxRetries";
+    /** Configuration property: log redacted request and response headers and bodies at {@code TRACE}. */
+    public static final String PROP_LOG_BODIES = "rest.logBodies";
+    /** Configuration property: maximum logged body size in bytes, default 4096. */
+    public static final String PROP_LOG_MAX_BODY_BYTES = "rest.logMaxBodyBytes";
+    /** Configuration property (multi-valued): further JSON fields and form parameters to redact in logs. */
+    public static final String PROP_LOG_REDACT_FIELDS = "rest.logRedactFields";
 
     private static final Set<String> IDEMPOTENT = Set.of("GET", "HEAD", "PUT", "DELETE", "OPTIONS");
     private static final Set<Integer> RETRY_STATUS = Set.of(429, 502, 503, 504);
@@ -91,6 +100,7 @@ public final class RestClient implements AutoCloseable {
     private final int maxRetries;
     private final Duration retryBackoff;
     private final Duration maxRetryDelay;
+    private final WireLog log;
 
     private RestClient(Builder b, HttpClient httpClient, boolean ownsHttpClient, HttpAuthentication authentication) {
         this.baseUri = b.baseUri;
@@ -103,6 +113,7 @@ public final class RestClient implements AutoCloseable {
         this.maxRetries = b.maxRetries;
         this.retryBackoff = b.retryBackoff;
         this.maxRetryDelay = b.maxRetryDelay;
+        this.log = new WireLog(b.logger, b.logBodies, b.logMaxBodyBytes, b.logRedactFields);
     }
 
     /**
@@ -156,7 +167,10 @@ public final class RestClient implements AutoCloseable {
             b = builder(base)
                     .connectTimeout(config.getDuration(PROP_CONNECT_TIMEOUT, Duration.ofSeconds(30)))
                     .requestTimeout(config.getDuration(PROP_REQUEST_TIMEOUT, Duration.ofSeconds(60)))
-                    .maxRetries(config.getInt(PROP_MAX_RETRIES, 2));
+                    .maxRetries(config.getInt(PROP_MAX_RETRIES, 2))
+                    .logBodies(config.getBoolean(PROP_LOG_BODIES, false))
+                    .logMaxBodyBytes(config.getInt(PROP_LOG_MAX_BODY_BYTES, WireLog.DEFAULT_MAX_BODY_BYTES))
+                    .logRedactFields(config.getList(PROP_LOG_REDACT_FIELDS));
         } catch (IllegalArgumentException e) {
             throw new ConnectorException(ErrorCode.CONFIGURATION, e.getMessage(), e);
         }
@@ -413,12 +427,25 @@ public final class RestClient implements AutoCloseable {
         request.contentType().ifPresent(ct -> hb.setHeader("Content-Type", ct));
         hb.method(request.method(), body.map(HttpRequest.BodyPublishers::ofByteArray)
                 .orElse(HttpRequest.BodyPublishers.noBody()));
-        authentication.apply(hb);
+        Set<String> authHeaders = Set.of();
+        if (log.isTrace()) {
+            AuthenticationHeaderTracker tracker = new AuthenticationHeaderTracker(hb);
+            authentication.apply(tracker);
+            authHeaders = tracker.headersWritten();
+        } else {
+            authentication.apply(hb);
+        }
+        HttpRequest httpRequest = hb.build();
+        long start = System.nanoTime();
+        log.request(request.method(), uri, httpRequest.headers(), authHeaders, body.orElse(new byte[0]));
         try {
-            HttpResponse<String> r = httpClient.send(hb.build(),
+            HttpResponse<String> r = httpClient.send(httpRequest,
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            log.exchange(request.method(), uri, r.statusCode(), start);
+            log.response(request.method(), uri, r.statusCode(), r.headers(), r.body());
             return new RestResponse(r.statusCode(), r.headers(), r.body());
         } catch (IOException e) {
+            log.failure(request.method(), uri, e, start);
             throw ioFailure(uri, e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -497,6 +524,10 @@ public final class RestClient implements AutoCloseable {
         private int maxRetries = 2;
         private Duration retryBackoff = Duration.ofSeconds(1);
         private Duration maxRetryDelay = Duration.ofSeconds(30);
+        private System.Logger logger = System.getLogger(RestClient.class.getName());
+        private boolean logBodies;
+        private int logMaxBodyBytes = WireLog.DEFAULT_MAX_BODY_BYTES;
+        private final List<String> logRedactFields = new ArrayList<>();
 
         private Builder(URI baseUri) {
             this.baseUri = Objects.requireNonNull(baseUri, "baseUri");
@@ -636,6 +667,59 @@ public final class RestClient implements AutoCloseable {
          */
         public Builder maxRetryDelay(Duration value) {
             this.maxRetryDelay = Objects.requireNonNull(value, "maxRetryDelay");
+            return this;
+        }
+
+        /**
+         * Sets the logger of the wire log. {@code DEBUG} logs method, URL without query values,
+         * status and duration of every exchange. Default is {@code System.getLogger} with the
+         * name of this class; connectors pass {@code ConnectorContext.logger(...)}.
+         *
+         * @param value the logger
+         * @return this builder
+         */
+        public Builder logger(System.Logger value) {
+            this.logger = Objects.requireNonNull(value, "logger");
+            return this;
+        }
+
+        /**
+         * Enables {@code TRACE} logging of request and response headers and bodies. Credential
+         * headers, headers set by the authentication and sensitive body fields are always
+         * redacted. Default {@code false}.
+         *
+         * @param value whether to log bodies
+         * @return this builder
+         */
+        public Builder logBodies(boolean value) {
+            this.logBodies = value;
+            return this;
+        }
+
+        /**
+         * Sets the maximum number of logged body bytes; longer bodies are truncated. Default 4096.
+         *
+         * @param value the maximum (not negative)
+         * @return this builder
+         */
+        public Builder logMaxBodyBytes(int value) {
+            if (value < 0) {
+                throw new IllegalArgumentException("logMaxBodyBytes must not be negative");
+            }
+            this.logMaxBodyBytes = value;
+            return this;
+        }
+
+        /**
+         * Adds JSON fields and form parameters whose values are redacted in logged bodies,
+         * case-insensitive. {@code password}, {@code secret}, {@code token}, {@code client_secret},
+         * {@code access_token} and {@code refresh_token} are always redacted.
+         *
+         * @param names the field names
+         * @return this builder
+         */
+        public Builder logRedactFields(Collection<String> names) {
+            logRedactFields.addAll(names);
             return this;
         }
 

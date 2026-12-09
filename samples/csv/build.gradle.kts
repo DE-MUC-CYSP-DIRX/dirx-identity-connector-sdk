@@ -16,9 +16,10 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-description = "DirX Identity Connector SDK - sample connector for CSV files (core API only)."
+description = "DirX Identity Connector SDK - sample connector for CSV files (core API and flat projection)."
 
 dependencies {
     implementation(project(":dirx-dxi-connector-sdk-api"))
+    implementation(project(":dirx-dxi-connector-sdk-flat"))
     testImplementation(project(":dirx-dxi-connector-sdk-test"))
 }

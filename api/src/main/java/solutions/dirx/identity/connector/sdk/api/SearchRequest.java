@@ -21,6 +21,7 @@ package solutions.dirx.identity.connector.sdk.api;
 import java.util.Set;
 import java.util.TreeSet;
 import org.jspecify.annotations.Nullable;
+import solutions.dirx.identity.connector.sdk.api.model.AttributePath;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.OperationOptions;
 import solutions.dirx.identity.connector.sdk.api.model.SearchFilter;
@@ -109,13 +110,42 @@ public record SearchRequest(@Nullable String objectType, @Nullable Identifier ba
     }
 
     /**
-     * Tells whether an attribute is requested, ignoring case. If no attributes are requested
-     * explicitly, every attribute counts as requested.
+     * Tells whether an attribute is requested, ignoring case: as a whole or by one of its
+     * sub-attributes ({@code name.sub}). If no attributes are requested explicitly, every attribute
+     * counts as requested.
      *
      * @param name the attribute name
-     * @return {@code true} if the attribute should be returned
+     * @return {@code true} if the attribute, or part of it, should be returned
      */
     public boolean isRequested(String name) {
-        return attributesToGet.isEmpty() || attributesToGet.contains(name);
+        if (attributesToGet.isEmpty() || attributesToGet.contains(name)) {
+            return true;
+        }
+        return attributesToGet.stream().anyMatch(entry -> {
+            String[] parts = AttributePath.split(entry);
+            return parts[1] != null && parts[0].equalsIgnoreCase(name);
+        });
+    }
+
+    /**
+     * Returns the requested sub-attributes of an attribute ({@code name.sub} entries). The result
+     * is empty if the attribute is requested as a whole, all attributes are requested, or none of
+     * its sub-attributes is requested.
+     *
+     * @param name the attribute name
+     * @return the requested sub-attribute names, in case-insensitive order
+     */
+    public Set<String> requestedSubAttributes(String name) {
+        if (attributesToGet.isEmpty() || attributesToGet.contains(name)) {
+            return Set.of();
+        }
+        TreeSet<String> subs = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (String entry : attributesToGet) {
+            String[] parts = AttributePath.split(entry);
+            if (parts[1] != null && parts[0].equalsIgnoreCase(name)) {
+                subs.add(parts[1]);
+            }
+        }
+        return java.util.Collections.unmodifiableSet(subs);
     }
 }

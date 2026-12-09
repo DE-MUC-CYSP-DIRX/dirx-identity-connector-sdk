@@ -18,6 +18,8 @@
 
 package solutions.dirx.identity.connector.sdk.api.model;
 
+import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -28,11 +30,15 @@ import org.jspecify.annotations.Nullable;
 /**
  * A named, possibly multi-valued attribute.
  *
- * <p>Supported value types are {@link String}, {@code byte[]}, {@link Boolean},
- * {@link Integer}, {@link Long} and {@link SecretValue}. Attribute names are compared
+ * <p>Supported scalar value types are {@link String}, {@code byte[]}, {@link Boolean},
+ * {@link Integer}, {@link Long}, {@link BigDecimal}, {@link Instant} and {@link SecretValue};
+ * structured values are {@link ComplexValue}s. Attribute names are compared
  * case-insensitively by {@link #hasName(String)} and by all lookups of this SDK; the record
  * {@code equals} method however compares names exactly. {@code byte[]} values are compared by
- * content in {@link #equals(Object)}.
+ * content and complex values structurally in {@link #equals(Object)}.
+ *
+ * <p>The name is a simple name or, for schema extensions, a fully qualified name such as
+ * {@code urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department}.
  *
  * @param name   the attribute name, not blank
  * @param values the values; {@code null} is normalized to an empty list
@@ -78,7 +84,8 @@ public record Attribute(String name, List<Object> values) {
     public static void checkValueType(Object value) {
         Objects.requireNonNull(value, "attribute values must not be null");
         if (!(value instanceof String || value instanceof byte[] || value instanceof Boolean
-                || value instanceof Integer || value instanceof Long || value instanceof SecretValue)) {
+                || value instanceof Integer || value instanceof Long || value instanceof BigDecimal
+                || value instanceof Instant || value instanceof SecretValue || value instanceof ComplexValue)) {
             throw new IllegalArgumentException("unsupported attribute value type: " + value.getClass().getName());
         }
     }
@@ -163,8 +170,33 @@ public record Attribute(String name, List<Object> values) {
             case String s -> s;
             case byte[] b -> new String(b, java.nio.charset.StandardCharsets.UTF_8);
             case SecretValue s -> s.reveal();
+            case BigDecimal d -> d.toPlainString();
             default -> String.valueOf(value);
         };
+    }
+
+    static boolean valuesEqual(List<Object> a, List<Object> b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (int i = 0; i < a.size(); i++) {
+            if (!Objects.deepEquals(a.get(i), b.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static int valuesHash(List<Object> values) {
+        int h = 1;
+        for (Object v : values) {
+            h = 31 * h + (v instanceof byte[] b ? Arrays.hashCode(b) : v.hashCode());
+        }
+        return h;
+    }
+
+    static String render(Object v) {
+        return v instanceof byte[] b ? "<" + b.length + " bytes>" : String.valueOf(v);
     }
 
     @Override
@@ -172,30 +204,16 @@ public record Attribute(String name, List<Object> values) {
         if (this == o) {
             return true;
         }
-        if (!(o instanceof Attribute other) || !name.equals(other.name) || values.size() != other.values.size()) {
-            return false;
-        }
-        for (int i = 0; i < values.size(); i++) {
-            if (!Objects.deepEquals(values.get(i), other.values.get(i))) {
-                return false;
-            }
-        }
-        return true;
+        return o instanceof Attribute other && name.equals(other.name) && valuesEqual(values, other.values);
     }
 
     @Override
     public int hashCode() {
-        int h = name.hashCode();
-        for (Object v : values) {
-            h = 31 * h + (v instanceof byte[] b ? Arrays.hashCode(b) : v.hashCode());
-        }
-        return h;
+        return 31 * name.hashCode() + valuesHash(values);
     }
 
     @Override
     public String toString() {
-        return name + "=" + values.stream()
-                .map(v -> v instanceof byte[] b ? "<" + b.length + " bytes>" : String.valueOf(v))
-                .toList();
+        return name + "=" + values.stream().map(Attribute::render).toList();
     }
 }

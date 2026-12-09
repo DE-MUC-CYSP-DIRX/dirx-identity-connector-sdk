@@ -37,11 +37,14 @@ import solutions.dirx.identity.connector.sdk.api.config.ConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.Filters;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
 import solutions.dirx.identity.connector.sdk.api.model.SearchFilter;
+import solutions.dirx.identity.connector.sdk.api.SearchRequest;
 import solutions.dirx.identity.connector.sdk.test.ConnectorContractTests;
+import solutions.dirx.identity.connector.sdk.test.ConnectorTestKit;
 
 /**
  * Runs the SDK contract tests against the connector.
@@ -99,5 +102,57 @@ class ExampleConnectorContractTest extends ConnectorContractTests {
         ConnectorException e = assertThrows(ConnectorException.class, () -> new ExampleConnector()
                 .init(ConnectorContext.of("test", MapConnectorConfiguration.builder().build())));
         assertEquals(ErrorCode.CONFIGURATION, e.getErrorCode());
+    }
+
+    @Test
+    void rejectsStructuredInput() throws ConnectorException {
+        try (ConnectorTestKit kit = ConnectorTestKit.open(newConnector(), configuration())) {
+            Identifier id = kit.create(newObject("scalar")).identifier();
+            assertInvalid(() -> kit.create(new CreateRequest(ExampleConnector.ACCOUNT, Identifier.of("user-complex"),
+                    List.of(Attribute.of("name", ComplexValue.of("givenName", "Barbara"))))));
+            assertInvalid(() -> kit.update(ExampleConnector.ACCOUNT, id, Modification.replace("name.givenName", "B")));
+            assertInvalid(() -> kit.searchAll(SearchRequest.of(ExampleConnector.ACCOUNT,
+                    new SearchFilter.ElementMatch("emails", Filters.eq("type", "work")))));
+            kit.update(ExampleConnector.ACCOUNT, id, Modification.add("mail", "second@example.com"),
+                    Modification.removeValues("mail", "scalar@example.com"));
+            assertEquals(List.of("second@example.com"),
+                    kit.read(ExampleConnector.ACCOUNT, id).orElseThrow().attribute("mail").orElseThrow().values());
+        }
+    }
+
+    @Test
+    void scalarSelectorModificationsFollowRfcSemantics() throws ConnectorException {
+        try (ConnectorTestKit kit = ConnectorTestKit.open(newConnector(), configuration())) {
+            Identifier id = kit.create(new CreateRequest(ExampleConnector.ACCOUNT, Identifier.of("selector-" + UUID.randomUUID()),
+                    List.of(Attribute.of("mail", "first@example.com", "second@example.com", "keep@example.com"))))
+                    .identifier();
+
+            ConnectorException add = assertThrows(ConnectorException.class,
+                    () -> kit.update(ExampleConnector.ACCOUNT, id,
+                            Modification.add("mail[value eq \"first@example.com\"]", "added@example.com")));
+            assertEquals(ErrorCode.INVALID_REQUEST, add.getErrorCode());
+
+            kit.update(ExampleConnector.ACCOUNT, id, Modification.replace(
+                    "mail[value eq \"first@example.com\" or value eq \"second@example.com\"]", "changed@example.com"));
+            assertEquals(List.of("changed@example.com", "changed@example.com", "keep@example.com"),
+                    kit.read(ExampleConnector.ACCOUNT, id).orElseThrow().attribute("mail").orElseThrow().values());
+
+            ConnectorException unmatched = assertThrows(ConnectorException.class,
+                    () -> kit.update(ExampleConnector.ACCOUNT, id,
+                            Modification.replace("mail[value eq \"missing@example.com\"]",
+                                    "changed@example.com", "another@example.com")));
+            assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, unmatched.getErrorCode());
+
+            ConnectorException multiple = assertThrows(ConnectorException.class,
+                    () -> kit.update(ExampleConnector.ACCOUNT, id,
+                            Modification.replace("mail[value eq \"keep@example.com\"]",
+                                    "changed@example.com", "another@example.com")));
+            assertEquals(ErrorCode.INVALID_REQUEST, multiple.getErrorCode());
+        }
+    }
+
+    private static void assertInvalid(org.junit.jupiter.api.function.Executable call) {
+        ConnectorException e = assertThrows(ConnectorException.class, call);
+        assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
     }
 }

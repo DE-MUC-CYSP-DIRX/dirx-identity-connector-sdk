@@ -21,7 +21,11 @@ package solutions.dirx.identity.connector.sdk.api.model;
 import java.util.Arrays;
 import java.util.List;
 
-/** Factory methods for {@link SearchFilter}s. */
+/**
+ * Factory methods for {@link SearchFilter}s. Comparison values may be strings or typed values
+ * ({@link Boolean}, {@link Integer}, {@link Long}, {@link java.math.BigDecimal},
+ * {@link java.time.Instant}).
+ */
 public final class Filters {
 
     private Filters() {
@@ -64,7 +68,7 @@ public final class Filters {
      * @param value     the value
      * @return the filter
      */
-    public static SearchFilter eq(String attribute, String value) {
+    public static SearchFilter eq(String attribute, Object value) {
         return new SearchFilter.Equals(attribute, value);
     }
 
@@ -118,7 +122,7 @@ public final class Filters {
      * @param value     the value
      * @return the filter
      */
-    public static SearchFilter ge(String attribute, String value) {
+    public static SearchFilter ge(String attribute, Object value) {
         return new SearchFilter.GreaterOrEqual(attribute, value);
     }
 
@@ -129,7 +133,7 @@ public final class Filters {
      * @param value     the value
      * @return the filter
      */
-    public static SearchFilter le(String attribute, String value) {
+    public static SearchFilter le(String attribute, Object value) {
         return new SearchFilter.LessOrEqual(attribute, value);
     }
 
@@ -142,5 +146,75 @@ public final class Filters {
      */
     public static SearchFilter approx(String attribute, String value) {
         return new SearchFilter.Approx(attribute, value);
+    }
+
+    /**
+     * Creates a not-equal filter (RFC 7644 {@code ne}).
+     *
+     * @param attribute the attribute name
+     * @param value     the value
+     * @return the filter
+     */
+    public static SearchFilter ne(String attribute, Object value) {
+        return new SearchFilter.NotEquals(attribute, value);
+    }
+
+    /**
+     * Creates a greater-than filter (RFC 7644 {@code gt}).
+     *
+     * @param attribute the attribute name
+     * @param value     the value
+     * @return the filter
+     */
+    public static SearchFilter gt(String attribute, Object value) {
+        return new SearchFilter.GreaterThan(attribute, value);
+    }
+
+    /**
+     * Creates a less-than filter (RFC 7644 {@code lt}).
+     *
+     * @param attribute the attribute name
+     * @param value     the value
+     * @return the filter
+     */
+    public static SearchFilter lt(String attribute, Object value) {
+        return new SearchFilter.LessThan(attribute, value);
+    }
+
+    /**
+     * Creates a filter that one element of a multi-valued attribute satisfies as a whole.
+     *
+     * @param attribute the multi-valued attribute
+     * @param condition the condition on one element; leaves name sub-attributes, or {@code value}
+     * @return the filter
+     */
+    public static SearchFilter elementMatch(String attribute, SearchFilter condition) {
+        return new SearchFilter.ElementMatch(attribute, condition);
+    }
+
+    /**
+     * Parses a filter in RFC 7644 notation. Supported are {@code eq}, {@code ne}, {@code co},
+     * {@code sw}, {@code ew}, {@code pr}, {@code gt}, {@code ge}, {@code lt}, {@code le},
+     * {@code and}, {@code or}, {@code not}, parentheses, {@code attr[filter]} (as
+     * {@link SearchFilter.ElementMatch}) and the literals {@code true}, {@code false}, numbers and
+     * quoted strings. {@code null} literals are rejected.
+     *
+     * @param filter the filter text
+     * @return the filter
+     * @throws IllegalArgumentException if the text is not a supported filter
+     */
+    public static SearchFilter parse(String filter) {
+        return FilterSyntax.parse(filter, true);
+    }
+
+    /**
+     * Renders a filter in RFC 7644 notation, the inverse of {@link #parse(String)}.
+     *
+     * @param filter the filter
+     * @return the filter text
+     * @throws IllegalArgumentException for approximate filters, which RFC 7644 does not define
+     */
+    public static String format(SearchFilter filter) {
+        return FilterSyntax.format(filter);
     }
 }

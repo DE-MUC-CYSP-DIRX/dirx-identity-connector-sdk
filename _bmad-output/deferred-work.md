@@ -17,3 +17,7 @@
 - source_plan: _bmad-output/plan-sdk-security-and-architecture-fixes.md
   summary: Add RetryableConnectorException.retryAfter() duration and automated japicmp/revapi binary compatibility checking against published releases
   evidence: Requires adding new API surface and a published Maven baseline artifact in CI.
+
+- source_plan: _bmad-output/plan-scim-mapping-driven-schema.md
+  summary: Add ConnectorContext.configurationDirectory() so connectors can resolve relative configuration file paths (e.g. scim.schemaDefinitions) against a host-provided directory
+  evidence: Adding API surface to ConnectorContext needs host support in DirX Identity; until then relative paths resolve against the JVM working directory.
