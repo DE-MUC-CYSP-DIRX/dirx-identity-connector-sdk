@@ -202,6 +202,14 @@ details, and never log `SecretValue.reveal()`.
 * Timeouts (`connectTimeout`, `requestTimeout`) and retries (`maxRetries`) for 429/503
   responses and connection errors.
 * `Json` helpers, `PageCookies` for offset and token paging, and `HttpErrorMapper`.
+* Wire logging through `RestClient.Builder.logger(...)`; pass `context.logger(RestClient.class)`.
+  `DEBUG` logs method, URL without query values, status and duration of every exchange.
+  With `rest.logBodies=true`, `TRACE` also logs headers and bodies, truncated to
+  `rest.logMaxBodyBytes` (default 4096). `Authorization`, `Cookie`, `Set-Cookie`, API-key
+  headers and every header set by the authentication are always masked, as are the JSON
+  fields and form parameters `password`, `secret`, `token`, `client_secret`, `access_token`
+  and `refresh_token` (case-insensitive). `rest.logRedactFields` adds further field names.
+  Body logs can still contain personal data; enable them only for troubleshooting.
 
 See the `rest` sample.
 

@@ -8,6 +8,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `rest`: redacted wire logging through `System.Logger` (`RestClient.Builder.logger`):
+  `DEBUG` logs method, URL without query values, status and duration; `TRACE` logs headers
+  and bodies when `rest.logBodies=true`, truncated to `rest.logMaxBodyBytes` (default 4096).
+  Credential headers, headers set by the authentication and the fields `password`, `secret`,
+  `token`, `client_secret`, `access_token` and `refresh_token` are always masked; further
+  fields via `rest.logRedactFields`. `ScimConnector` logs to `context.logger(RestClient.class)`.
 - `rest`: `RestRequest.Builder.json(JsonNode, String contentType)` for JSON bodies with a
   specific media type.
 - `scim`: `scim.contentType` property to fall back to `application/json` for providers that

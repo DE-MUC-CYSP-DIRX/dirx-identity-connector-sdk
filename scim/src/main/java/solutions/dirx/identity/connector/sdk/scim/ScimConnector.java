@@ -211,6 +211,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     private @Nullable RestClient client;
     private @Nullable ConnectorConfiguration configuration;
     private System.Logger logger = System.getLogger(ScimConnector.class.getName());
+    private System.Logger wireLogger = System.getLogger(RestClient.class.getName());
     private final List<JsonNode> definitions = new ArrayList<>();
     private final List<java.util.function.Consumer<ScimSchemaModel.Builder>> adjustments = new ArrayList<>();
     private @Nullable ScimSchemaModel configuredModel;
@@ -233,6 +234,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     public void init(ConnectorContext context) throws ConnectorException {
         configuration = context.configuration();
         logger = context.logger(ScimConnector.class);
+        wireLogger = context.logger(RestClient.class);
         definitions.clear();
         adjustments.clear();
         model = null;
@@ -474,7 +476,8 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     }
 
     /**
-     * Creates the REST client. Override to add headers or a custom authentication.
+     * Creates the REST client. Override to add headers or a custom authentication. The client
+     * logs to the context logger of {@link RestClient}; see {@link RestClient#PROP_LOG_BODIES}.
      *
      * @param config the configuration
      * @return the client
@@ -484,6 +487,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         return RestClient.fromConfiguration(config)
                 .errorMapper(ScimErrorMapper.INSTANCE)
                 .defaultHeader("Accept", ACCEPT)
+                .logger(wireLogger)
                 .build();
     }
 
