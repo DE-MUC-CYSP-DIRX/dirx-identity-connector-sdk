@@ -255,6 +255,18 @@ is sent as JSON boolean.
 | `scim.testPath` | Path used by `test()` |
 | `scim.contentType` | Content type of requests, `application/scim+json` (default) or `application/json` |
 
+Group membership can be written from both sides:
+
+* On a Group, map `members.value` (user ids). Members are added and removed with PATCH on
+  `members[value eq "<id>"]`.
+* On a User, map `groups` or `groups.value` (group ids). `groups` is read-only in RFC 7643, so
+  the connector sends no `groups` to `/Users`; instead it sends one `PATCH` of `members` per
+  changed group to the endpoint of the resource type with the core Group schema (`Groups` by
+  default). On create, this happens after the user has been created. `REPLACE`, and `DELETE`
+  without values, compare with the current `groups` of the user. The group updates are not
+  atomic: if one fails, the error names the groups that were and were not changed, and
+  updates already applied stay. `groups.value` is read as usual.
+
 Some providers return invalid or incomplete data from `/Schemas`. Set `scim.discovery=off`
 for them; the connector then uses the built-in core schemas and, if needed, the definitions
 in `scim.schemaDefinitions` (for example a corrected copy of the provider's `/Schemas`

@@ -41,9 +41,11 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * A minimal in-memory SCIM service provider for tests (Users only). Filters are {@code eq}
- * comparisons of simple, sub-attribute and extension paths, or value paths such as
- * {@code emails[type eq "work" and value eq "x"]}.
+ * A minimal in-memory SCIM service provider for tests (Users and Groups). Filters are
+ * {@code eq} comparisons of simple, sub-attribute and extension paths, or value paths such as
+ * {@code emails[type eq "work" and value eq "x"]}. Like a real provider, it maintains the
+ * read-only {@code groups} of users from the {@code members} of groups and rejects writes of
+ * {@code groups} on users with {@code 400 mutability}.
  */
 public final class FakeScimServer implements AutoCloseable {
 
@@ -65,6 +67,7 @@ public final class FakeScimServer implements AutoCloseable {
 
     private final HttpServer server;
     private final Map<String, ObjectNode> users = Collections.synchronizedMap(new LinkedHashMap<>());
+    private final Map<String, ObjectNode> groups = Collections.synchronizedMap(new LinkedHashMap<>());
     private volatile boolean strictMediaType;
     private volatile JsonNode resourceTypes;
     private volatile JsonNode schemas;
@@ -88,9 +91,46 @@ public final class FakeScimServer implements AutoCloseable {
         return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/scim/v2");
     }
 
-    /** {@return the stored users by id} */
+    /** {@return the stored users by id, without the computed {@code groups}} */
     public Map<String, ObjectNode> users() {
         return users;
+    }
+
+    /** {@return the stored groups by id} */
+    public Map<String, ObjectNode> groups() {
+        return groups;
+    }
+
+    /**
+     * Stores a group.
+     *
+     * @param displayName the display name
+     * @param memberIds   the ids of the members
+     * @return the id of the group
+     */
+    public String addGroup(String displayName, String... memberIds) {
+        String id = UUID.randomUUID().toString();
+        ObjectNode group = Json.object().put("id", id).put("displayName", displayName);
+        group.putArray("schemas").add(ScimConnector.GROUP_SCHEMA);
+        ArrayNode members = group.putArray("members");
+        for (String member : memberIds) {
+            members.addObject().put("value", member);
+        }
+        group.putObject("meta").put("resourceType", "Group");
+        groups.put(id, group);
+        return id;
+    }
+
+    /**
+     * Returns the member ids of a group.
+     *
+     * @param groupId the group id
+     * @return the {@code value} of every member, empty if the group does not exist
+     */
+    public List<String> memberIds(String groupId) {
+        ObjectNode group = groups.get(groupId);
+        return group == null ? List.of()
+                : group.path("members").valueStream().map(m -> m.path("value").asString("")).toList();
     }
 
     /**
@@ -153,33 +193,36 @@ public final class FakeScimServer implements AutoCloseable {
                 } else {
                     reply(ex, 200, document);
                 }
-            } else if (!segments[0].equals("Users")) {
+            } else if (!segments[0].equals("Users") && !segments[0].equals("Groups")) {
                 error(ex, 404, null, "unknown endpoint");
+            } else if (isUsers(segments[0]) && writesGroups(ex.getRequestMethod(), body)) {
+                error(ex, 400, "mutability", "groups of a user is read-only");
             } else if (segments.length == 1) {
                 switch (ex.getRequestMethod()) {
-                    case "GET" -> list(ex);
-                    case "POST" -> create(ex, (ObjectNode) Json.mapper().readTree(body));
+                    case "GET" -> list(ex, segments[0]);
+                    case "POST" -> create(ex, segments[0], (ObjectNode) Json.mapper().readTree(body));
                     default -> error(ex, 405, null, "method not allowed");
                 }
             } else {
+                Map<String, ObjectNode> store = store(segments[0]);
                 String id = segments[1];
-                ObjectNode user = users.get(id);
-                if (user == null) {
+                ObjectNode resource = store.get(id);
+                if (resource == null) {
                     error(ex, 404, null, "Resource " + id + " not found");
                     return;
                 }
                 switch (ex.getRequestMethod()) {
-                    case "GET" -> reply(ex, 200, user);
+                    case "GET" -> reply(ex, 200, view(segments[0], resource));
                     case "DELETE" -> {
-                        users.remove(id);
+                        store.remove(id);
                         reply(ex, 204, null);
                     }
-                    case "PATCH" -> patch(ex, user, Json.mapper().readTree(body));
+                    case "PATCH" -> patch(ex, segments[0], resource, Json.mapper().readTree(body));
                     case "PUT" -> {
                         ObjectNode replacement = (ObjectNode) Json.mapper().readTree(body);
                         replacement.put("id", id);
-                        users.put(id, replacement);
-                        reply(ex, 200, replacement);
+                        store.put(id, replacement);
+                        reply(ex, 200, view(segments[0], replacement));
                     }
                     default -> error(ex, 405, null, "method not allowed");
                 }
@@ -189,33 +232,79 @@ public final class FakeScimServer implements AutoCloseable {
         }
     }
 
-    private void create(HttpExchange ex, ObjectNode user) throws IOException {
-        String userName = user.path("userName").asString("");
-        if (userName.isEmpty()) {
-            error(ex, 400, "invalidValue", "userName is required");
+    private static boolean isUsers(String endpoint) {
+        return endpoint.equals("Users");
+    }
+
+    private Map<String, ObjectNode> store(String endpoint) {
+        return isUsers(endpoint) ? users : groups;
+    }
+
+    private static boolean writesGroups(String method, String body) {
+        if (body.isEmpty() || !(method.equals("POST") || method.equals("PUT") || method.equals("PATCH"))) {
+            return false;
+        }
+        JsonNode json = Json.mapper().readTree(body);
+        if (!method.equals("PATCH")) {
+            return json.has("groups");
+        }
+        return json.path("Operations").valueStream().anyMatch(op -> op.path("path").asString("").startsWith("groups")
+                || op.path("value").has("groups"));
+    }
+
+    /** {@return the resource as returned to clients: users with the computed {@code groups}} */
+    private ObjectNode view(String endpoint, ObjectNode resource) {
+        if (!isUsers(endpoint)) {
+            return resource;
+        }
+        String id = resource.path("id").asString("");
+        ObjectNode copy = resource.deepCopy();
+        List<ObjectNode> memberOf;
+        synchronized (groups) {
+            memberOf = groups.values().stream().filter(g -> g.path("members").valueStream()
+                    .anyMatch(m -> m.path("value").asString("").equals(id))).toList();
+        }
+        if (!memberOf.isEmpty()) {
+            ArrayNode array = copy.putArray("groups");
+            for (ObjectNode g : memberOf) {
+                array.addObject().put("value", g.path("id").asString()).put("display", g.path("displayName").asString())
+                        .put("type", "direct");
+            }
+        }
+        return copy;
+    }
+
+    private void create(HttpExchange ex, String endpoint, ObjectNode resource) throws IOException {
+        String key = isUsers(endpoint) ? "userName" : "displayName";
+        String name = resource.path(key).asString("");
+        if (name.isEmpty()) {
+            error(ex, 400, "invalidValue", key + " is required");
             return;
         }
-        synchronized (users) {
-            boolean exists = users.values().stream()
-                    .anyMatch(u -> u.path("userName").asString("").equalsIgnoreCase(userName));
+        Map<String, ObjectNode> store = store(endpoint);
+        synchronized (store) {
+            boolean exists = store.values().stream()
+                    .anyMatch(u -> u.path(key).asString("").equalsIgnoreCase(name));
             if (exists) {
-                error(ex, 409, "uniqueness", "userName " + userName + " already exists");
+                error(ex, 409, "uniqueness", key + " " + name + " already exists");
                 return;
             }
             String id = UUID.randomUUID().toString();
-            user.put("id", id);
-            user.putObject("meta").put("resourceType", "User");
-            users.put(id, user);
+            resource.put("id", id);
+            resource.putObject("meta").put("resourceType", isUsers(endpoint) ? "User" : "Group");
+            store.put(id, resource);
         }
-        reply(ex, 201, user);
+        reply(ex, 201, view(endpoint, resource));
     }
 
-    private void list(HttpExchange ex) throws IOException {
+    private void list(HttpExchange ex, String endpoint) throws IOException {
         Map<String, String> query = query(ex.getRequestURI().getRawQuery());
         List<ObjectNode> hits;
-        synchronized (users) {
-            hits = new ArrayList<>(users.values());
+        Map<String, ObjectNode> store = store(endpoint);
+        synchronized (store) {
+            hits = new ArrayList<>(store.values());
         }
+        hits = hits.stream().map(r -> view(endpoint, r)).toList();
         String filter = query.get("filter");
         Matcher valuePath = filter == null ? null : VALUE_PATH.matcher(filter);
         if (valuePath != null && valuePath.matches()) {
@@ -249,7 +338,7 @@ public final class FakeScimServer implements AutoCloseable {
      * {@code emails[type eq "work"].value}. A {@code replace} whose filter matches no element
      * fails with {@code 400 noTarget}.
      */
-    private void patch(HttpExchange ex, ObjectNode user, JsonNode body) throws IOException {
+    private void patch(HttpExchange ex, String endpoint, ObjectNode user, JsonNode body) throws IOException {
         ObjectNode copy = user.deepCopy();
         for (JsonNode op : body.path("Operations").values()) {
             String path = op.path("path").asString();
@@ -355,7 +444,7 @@ public final class FakeScimServer implements AutoCloseable {
         }
         user.removeAll();
         user.setAll(copy);
-        reply(ex, 200, user);
+        reply(ex, 200, view(endpoint, user));
     }
 
     private static boolean matches(JsonNode element, String filter) {

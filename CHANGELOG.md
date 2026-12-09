@@ -8,6 +8,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `scim`: user-side group membership. `groups` and `groups.value` (group ids) of a User are
+  written as one `PATCH` of `members` per changed group (`add` of `[{"value": userId}]`,
+  `remove` of `members[value eq "userId"]`) on the endpoint of the core Group resource type;
+  on create after the user exists, for `REPLACE` and value-less `DELETE` compared with the
+  user's current `groups`. A failed group update reports the changed and unchanged group ids;
+  applied updates are not rolled back.
 - `rest`: redacted wire logging through `System.Logger` (`RestClient.Builder.logger`):
   `DEBUG` logs method, URL without query values, status and duration; `TRACE` logs headers
   and bodies when `rest.logBodies=true`, truncated to `rest.logMaxBodyBytes` (default 4096).
@@ -87,6 +93,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `EnterpriseScimConnector.PROPERTIES`); the subclass only derives `displayName`. The
   `manager` alias now addresses `manager.value` as defined by RFC 7643. The contract tests run
   against the generic `ScimConnector` with this configuration.
+- `scim`: `groups` of a User is no longer sent to `/Users`, where providers reject or ignore
+  it; it is translated into Group `PATCH` requests. PUT updates of users omit the read-only
+  `groups`.
 - `scim`: schema discovery adds up to two GET requests per connector instance; set
   `scim.discovery=off` for providers whose `/Schemas` returns invalid data.
 - Relicensed the SDK, connector template and samples from Apache-2.0 to
@@ -96,6 +105,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `scim`: user-side group membership. `groups` and `groups.value` (group ids) of a User are
+  written as one `PATCH` of `members` per changed group (`add` of `[{"value": userId}]`,
+  `remove` of `members[value eq "userId"]`) on the endpoint of the core Group resource type;
+  on create after the user exists, for `REPLACE` and value-less `DELETE` compared with the
+  user's current `groups`. A failed group update reports the changed and unchanged group ids;
+  applied updates are not rolled back.
 - `dirx-dxi-connector-sdk-api`: JDK-only connector API (lifecycle, create/update/delete/search/test/schema
   operations, object model, filters, configuration, secrets, error codes, ServiceLoader discovery).
 - `dirx-dxi-connector-sdk-test`: contract tests, test kit and in-memory reference connector.

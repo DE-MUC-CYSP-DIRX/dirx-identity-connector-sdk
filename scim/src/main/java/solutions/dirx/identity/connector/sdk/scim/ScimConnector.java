@@ -50,6 +50,7 @@ import solutions.dirx.identity.connector.sdk.api.UpdateResult;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.Modification;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.FilterEvaluator;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
@@ -83,6 +84,11 @@ import tools.jackson.databind.node.ObjectNode;
  * attributes and filters are translated through {@link ScimPath}; typed names in filters
  * become value paths ({@code emails[type eq "work" and value eq "x"]}). Searches use
  * index-based paging.
+ *
+ * <p>Group membership is written on a Group as {@code members.value}, or on a User as
+ * {@code groups} or {@code groups.value} (group ids). Because {@code groups} is read-only,
+ * user-side changes are sent as {@code PATCH} of the {@code members} of every changed group
+ * (see {@link #create} and {@link #update}).
  *
  * <p>Configuration (besides the connection URL, which is the SCIM base URL, and the
  * authentication properties of {@link RestClient#fromConfiguration}):
@@ -601,18 +607,74 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         requireClient().send(RestRequest.get(testPath).build());
     }
 
+    /**
+     * Creates a resource. On a User, values of {@code groups} or {@code groups.value} (group
+     * ids) are not sent to the user endpoint; after the user has been created, it is added to
+     * every group by a {@code PATCH} of the group's {@code members}.
+     *
+     * @param request the request
+     * @return the id of the created resource
+     * @throws ConnectorException if the request is invalid or a request fails; if a group
+     *                            update fails, the user exists and the message names the groups
+     *                            that were and were not changed
+     */
     @Override
     public CreateResult create(CreateRequest request) throws ConnectorException {
+        String type = request.objectType();
         ObjectNode resource;
+        List<String> groupIds = new ArrayList<>();
         try {
-            resource = toResource(request);
+            List<Attribute> others = new ArrayList<>();
+            for (Attribute a : request.attributes()) {
+                if (isMembership(type, a.name())) {
+                    groupIds.addAll(ScimMembership.groupIds(a.values()));
+                } else {
+                    others.add(a);
+                }
+            }
+            resource = toResource(others.size() == request.attributes().size() ? request
+                    : new CreateRequest(type, request.identifier(), others, request.options()));
         } catch (IllegalArgumentException e) {
             throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
         }
-        String path = endpoint(request.objectType());
+        String path = endpoint(type);
         JsonNode created = sendJson("POST", path, resource);
         String id = ScimResponses.requireResource(created, "POST " + path);
+        if (!groupIds.isEmpty()) {
+            ScimMembership.apply(this::sendJson, groupEndpoint(), id,
+                    new ScimMembership.Change(Set.copyOf(groupIds), Set.of()), ScimConnector::encodeId);
+        }
         return CreateResult.of(Identifier.of(id));
+    }
+
+    /**
+     * Tells whether an attribute is the user-side membership ({@code groups} or
+     * {@code groups.value}) of an object type with the core User schema.
+     */
+    private boolean isMembership(@Nullable String objectType, String name) {
+        boolean user = schemaModel().resourceType(objectType)
+                .map(t -> USER_SCHEMA.equalsIgnoreCase(t.schema())).orElse(false);
+        if (!user) {
+            return false;
+        }
+        ScimPath path;
+        try {
+            path = resolve(objectType, name);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        return ScimMembership.isMembership(path);
+    }
+
+    /** {@return the endpoint of the first object type with the core Group schema, by default {@code Groups}} */
+    private String groupEndpoint() {
+        ScimSchemaModel model = schemaModel();
+        for (String objectType : model.objectTypes()) {
+            if (model.resourceType(objectType).map(t -> GROUP_SCHEMA.equalsIgnoreCase(t.schema())).orElse(false)) {
+                return model.endpoint(objectType);
+            }
+        }
+        return "Groups";
     }
 
     /**
@@ -733,6 +795,19 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         return builder.build();
     }
 
+    /**
+     * Updates a resource with {@code PATCH}, or with {@code PUT} if {@value #PROP_UPDATE_METHOD} is
+     * {@code put}. On a User, modifications of {@code groups} or {@code groups.value} (group ids) are
+     * not sent to the user endpoint, but as one {@code PATCH} of {@code members} per changed
+     * group, after the user has been updated. {@code REPLACE}, and {@code DELETE} without
+     * values, compare with the current {@code groups} of the user.
+     *
+     * @param request the request
+     * @return the result
+     * @throws ConnectorException if the request is invalid or a request fails; if a group
+     *                            update fails, the message names the groups that were and were
+     *                            not changed
+     */
     @Override
     public UpdateResult update(UpdateRequest request) throws ConnectorException {
         RestClient c = requireClient();
@@ -740,28 +815,59 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
             return UpdateResult.unchanged();
         }
         String type = request.objectType();
-        String path = endpoint(type) + "/" + encodeId(request.identifier().value());
+        String id = request.identifier().value();
+        String path = endpoint(type) + "/" + encodeId(id);
+        List<Modification> membership = new ArrayList<>();
+        List<Modification> others = new ArrayList<>();
+        try {
+            for (Modification m : request.modifications()) {
+                if (isMembership(type, m.attributeName())) {
+                    ScimMembership.groupIds(m.values());
+                    membership.add(m);
+                } else {
+                    others.add(m);
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
+        }
+        ObjectNode current = null;
         if (usePut) {
-            JsonNode current = RestClient.json(c.send(RestRequest.get(path).build()));
-            ScimResponses.requireResource(current, "GET " + path);
-            ObjectNode resource = (ObjectNode) current;
+            JsonNode read = RestClient.json(c.send(RestRequest.get(path).build()));
+            ScimResponses.requireResource(read, "GET " + path);
+            current = (ObjectNode) read;
+        }
+        ScimMembership.Change change = null;
+        if (!membership.isEmpty()) {
+            JsonNode user = current;
+            change = ScimMembership.change(membership, () -> ScimMembership.currentGroups(user != null ? user
+                    : RestClient.json(c.send(RestRequest.get(path).query("attributes", ScimMembership.GROUPS).build()))));
+        }
+        if (current != null && !others.isEmpty()) {
+            ObjectNode resource = current;
             resource.remove("meta");
+            if (isMembership(type, ScimMembership.GROUPS)) {
+                resource.remove(ScimMembership.GROUPS);
+            }
             try {
-                writer(type).apply(resource, request.modifications(), schemas(type));
+                writer(type).apply(resource, others, schemas(type));
             } catch (IllegalArgumentException e) {
                 throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
             }
             sendJson("PUT", path, resource);
-        } else {
+        } else if (current == null) {
             ObjectNode patch;
             try {
-                patch = ScimPatch.build(request.modifications(), writer(type), typedRemoveAdd);
+                patch = ScimPatch.build(others, writer(type), typedRemoveAdd);
             } catch (IllegalArgumentException e) {
                 throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
             }
             if (ScimPatch.hasOperations(patch)) {
                 sendJson("PATCH", path, patch);
             }
+        }
+        if (change != null && !change.isEmpty()) {
+            ScimMembership.apply(this::sendJson, groupEndpoint(), id, change, ScimConnector::encodeId);
         }
         return UpdateResult.unchanged();
     }
