@@ -31,6 +31,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
@@ -75,21 +76,24 @@ final class ScimResourceWriter {
     private final boolean strict;
     private final boolean infer;
     private final Predicate<ScimPath> multiValued;
+    private final Function<String, ScimPath> resolver;
 
     /**
      * Creates a writer.
      *
      * @param model       the schema model
      * @param objectType  the object type
+     * @param resolver    resolves attribute names
      * @param strict      whether unknown attributes are rejected
      * @param infer       whether values of unknown attributes are converted to booleans and
      *                    numbers when they look like ones
      * @param multiValued tells whether a top-level attribute is multi-valued
      */
-    ScimResourceWriter(ScimSchemaModel model, @Nullable String objectType, boolean strict, boolean infer,
-                       Predicate<ScimPath> multiValued) {
+    ScimResourceWriter(ScimSchemaModel model, @Nullable String objectType, Function<String, ScimPath> resolver,
+                       boolean strict, boolean infer, Predicate<ScimPath> multiValued) {
         this.model = model;
         this.objectType = objectType;
+        this.resolver = resolver;
         this.strict = strict;
         this.infer = infer;
         this.multiValued = multiValued;
@@ -103,7 +107,7 @@ final class ScimResourceWriter {
      * @throws IllegalArgumentException if the name is invalid, or unknown in strict mode
      */
     ScimPath path(String name) {
-        ScimPath path = model.resolve(objectType, name);
+        ScimPath path = resolver.apply(name);
         if (strict && !model.isKnown(objectType, path)) {
             throw new IllegalArgumentException("unknown SCIM attribute '" + name + "'");
         }

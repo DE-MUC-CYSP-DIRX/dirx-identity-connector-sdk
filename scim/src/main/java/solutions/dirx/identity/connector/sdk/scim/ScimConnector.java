@@ -75,10 +75,12 @@ import tools.jackson.databind.node.ObjectNode;
  * complex values as JSON objects (JSON object strings, or plain values for the {@code value}
  * sub-attribute). Invalid values are rejected with {@link ErrorCode#INVALID_REQUEST}.
  *
- * <p>Objects are identified by the SCIM {@code id}. Resources are mapped to attributes with
- * {@link Json#toAttributes}: nested attributes get dotted names (e.g. {@code name.givenName}),
- * complex values of multi-valued attributes become JSON object strings. Searches use SCIM
- * filters and index-based paging.
+ * <p>Objects are identified by the SCIM {@code id}. Resources are read with the same names
+ * (see {@link #toConnectorObject}): typed elements as {@code emails@work}, untyped elements and
+ * references as {@code members.value}, extension attributes with the schema URI. Requested
+ * attributes and filters are translated through {@link ScimPath}; typed names in filters
+ * become value paths ({@code emails[type eq "work" and value eq "x"]}). Searches use
+ * index-based paging.
  *
  * <p>Configuration (besides the connection URL, which is the SCIM base URL, and the
  * authentication properties of {@link RestClient#fromConfiguration}):
@@ -256,7 +258,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         if (discovery.equals("off")) {
             model = configuredModel;
         }
-        filterTranslator = new ScimFilterTranslator(this::isNonStringFilterAttribute);
+        filterTranslator = translator(null);
         createIdentifierAttribute = configuration.get(PROP_CREATE_IDENTIFIER_ATTRIBUTE).orElse(null);
         String method = configuration.get(PROP_UPDATE_METHOD).orElse("patch").toLowerCase(Locale.ROOT);
         if (!method.equals("patch") && !method.equals("put")) {
@@ -395,14 +397,6 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         return schemaModel().resolve(objectType, name);
     }
 
-    private boolean isNonStringFilterAttribute(String name) {
-        try {
-            ScimSchemaModel m = schemaModel();
-            return m.isNonString(null, m.resolve(null, name));
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
-    }
 
     /**
      * Returns the schema of the schema model (see {@link ScimSchemaModel#toSchema()}).
@@ -498,12 +492,31 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     }
 
     /**
-     * Returns the filter translator. Override to customize filter translation.
+     * Returns the filter translator for attribute names without object type. Override to
+     * customize filter translation; an overriding translator is used for all object types.
      *
      * @return the filter translator, available after {@link #init}
      */
     protected ScimFilterTranslator filterTranslator() {
         return filterTranslator;
+    }
+
+    /**
+     * Returns the filter translator of an object type, which resolves names and value types
+     * with the schema model of the type (see {@link #resolve}). If {@link #filterTranslator()}
+     * is overridden, its translator is returned.
+     *
+     * @param objectType the object type
+     * @return the filter translator
+     */
+    protected ScimFilterTranslator filterTranslator(@Nullable String objectType) {
+        ScimFilterTranslator t = filterTranslator();
+        return t != filterTranslator ? t : translator(objectType);
+    }
+
+    private ScimFilterTranslator translator(@Nullable String objectType) {
+        return new ScimFilterTranslator(name -> resolve(objectType, name),
+                p -> schemaModel().isNonString(objectType, p));
     }
 
     private RestClient requireClient() throws ConnectorException {
@@ -553,7 +566,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     }
 
     private ScimResourceWriter writer(String objectType) {
-        return new ScimResourceWriter(schemaModel(), objectType, strictSchema, inferValueTypes,
+        return new ScimResourceWriter(schemaModel(), objectType, n -> resolve(objectType, n), strictSchema, inferValueTypes,
                 p -> isMultiValued(objectType, p.canonicalName()));
     }
 
@@ -574,7 +587,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         }
         String filter;
         try {
-            filter = request.filter() == null ? null : filterTranslator().translate(request.filter());
+            filter = request.filter() == null ? null : filterTranslator(request.objectType()).translate(request.filter());
         } catch (IllegalArgumentException e) {
             throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
         }
@@ -610,15 +623,29 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         }
     }
 
-    private static @Nullable String attributesParameter(SearchRequest request) {
+    private @Nullable String attributesParameter(SearchRequest request) {
         if (request.attributesToGet().isEmpty()) {
             return null;
         }
-        return String.join(",", request.attributesToGet());
+        Set<String> entries = new java.util.LinkedHashSet<>();
+        for (String name : request.attributesToGet()) {
+            try {
+                entries.add(resolve(request.objectType(), name).attributesParameter());
+            } catch (IllegalArgumentException e) {
+                // not a SCIM attribute; never returned
+            }
+        }
+        return entries.isEmpty() ? "id" : String.join(",", entries);
     }
 
     /**
-     * Converts a SCIM resource into a connector object.
+     * Converts a SCIM resource into a connector object, with the names the write path accepts:
+     * typed elements as {@code emails@work} or {@code addresses@home.locality}, untyped elements
+     * and reference attributes as {@code members.value}, extension attributes as
+     * {@code urn:…:employeeNumber}, and sub-attributes of singular complex attributes as
+     * {@code name.givenName}. Elements of multi-valued complex attributes are also returned as
+     * JSON object strings under the bare name (e.g. {@code emails}) if that name is requested
+     * explicitly.
      *
      * @param request  the search request
      * @param resource the resource
@@ -627,18 +654,14 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
      */
     protected ConnectorObject toConnectorObject(SearchRequest request, JsonNode resource) throws ConnectorException {
         String id = ScimResponses.requireResource(resource, "the SCIM provider");
-        ConnectorObject.Builder builder = ConnectorObject.builder(request.objectType(), Identifier.of(id));
-        for (Attribute a : Json.toAttributes(resource, "id", "schemas")) {
-            if (isRequested(request, a.name())) {
-                builder.attribute(a);
-            }
+        String type = request.objectType();
+        ConnectorObject.Builder builder = ConnectorObject.builder(type, Identifier.of(id));
+        ScimResourceReader reader = new ScimResourceReader(schemaModel(), type, n -> resolve(type, n),
+                request.attributesToGet());
+        for (Attribute a : reader.toAttributes(resource)) {
+            builder.attribute(a);
         }
         return builder.build();
-    }
-
-    private static boolean isRequested(SearchRequest request, String name) {
-        int dot = name.indexOf('.');
-        return request.isRequested(name) || dot > 0 && request.isRequested(name.substring(0, dot));
     }
 
     @Override

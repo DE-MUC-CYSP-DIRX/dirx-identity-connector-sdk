@@ -36,6 +36,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `scim`: `scim.strictSchema=true` rejects attributes unknown to the schema model, and
   `scim.inferValueTypes=true` sends values of unknown attributes that look like booleans or
   numbers as JSON booleans and numbers.
+- `scim`: `ScimFilterTranslator(Function<String, ScimPath>, Predicate<ScimPath>)` resolves
+  filter attribute names: typed names become value paths
+  (`emails[type eq "work" and value eq "x"]`), extension names are normalized to `urn:…:attr`,
+  and hints `{b}`/`{n}` write values unquoted. New protected hook
+  `filterTranslator(objectType)` resolves names and value types per object type.
 
 ### Changed
 
@@ -55,6 +60,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   names the attribute but not the value. `{s}` keeps a value a string (`employeeNumber{s}`).
 - `scim`: PUT updates keep unmapped sub-attributes of typed elements (e.g. `primary`) and drop
   extension URIs from `schemas` when the extension object becomes empty.
+- `scim`: resources are read with the names the write path accepts instead of
+  `Json.toAttributes` names: typed elements as `emails@work` and `addresses@home.locality`
+  (previously JSON object strings under `emails`), untyped elements and references as
+  `emails.value` and `members.value`, extension attributes as `urn:…:employeeNumber`
+  (previously `urn:….User.employeeNumber`-style dotted names). Elements are returned as JSON
+  object strings under the bare name (`emails`) only if that name is requested explicitly.
+  Requested attributes are translated for the `attributes` parameter (`emails@work` becomes
+  `emails`) and matched by canonical name.
 - `scim`: schema discovery adds up to two GET requests per connector instance; set
   `scim.discovery=off` for providers whose `/Schemas` returns invalid data.
 - Relicensed the SDK, connector template and samples from Apache-2.0 to

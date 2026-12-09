@@ -18,9 +18,9 @@
 
 package solutions.dirx.identity.connector.sdk.scim;
 
-import java.net.URI;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
@@ -29,22 +29,26 @@ import solutions.dirx.identity.connector.sdk.api.model.FilterTranslator;
 /**
  * Translates SDK search filters into SCIM filter expressions (RFC 7644, section 3.4.2.2).
  *
+ * <p>Attribute names follow the grammar of {@link ScimPath}: typed names become value paths
+ * ({@code emails@work} is rendered as {@code emails[type eq "work" and value eq "x"]}),
+ * extension names are qualified with the schema URI, and names that could inject filter syntax
+ * are rejected.
+ *
  * <p>Values are written as quoted JSON strings, except for attributes for which the
- * {@code nonString} predicate returns {@code true} (for example {@code active}); their values
- * are validated as JSON booleans, {@code null}, or numbers and written unquoted. Substring
+ * {@code nonString} predicate returns {@code true} (for example {@code active}) or whose name
+ * has the hint {@code {b}} or {@code {n}}; their values are validated as JSON booleans,
+ * {@code null}, or numbers and written unquoted. Substring
  * filters with several parts are translated into a conjunction of {@code sw}, {@code co} and
  * {@code ew} expressions, which may match a superset of the original filter because the order
  * of the parts is not enforced. Approximate filters are not supported.
  */
 public class ScimFilterTranslator implements FilterTranslator<String> {
 
-    private static final Pattern ATTRIBUTE_PATH = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)?");
-    private static final Pattern SCHEMA_URI = Pattern.compile("[A-Za-z0-9._~:/?#@!$&'*+,;=%-]+");
     private static final Pattern NON_STRING_VALUE = Pattern.compile(
             "(?i)true|false|null|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
 
-    private final Predicate<String> nonString;
+    private final Function<String, ScimPath> resolver;
+    private final Predicate<ScimPath> nonString;
 
     /** Creates a translator that writes the values of {@code active} unquoted. */
     public ScimFilterTranslator() {
@@ -55,9 +59,25 @@ public class ScimFilterTranslator implements FilterTranslator<String> {
      * Creates a translator.
      *
      * @param nonString tells whether an attribute holds booleans or numbers, whose values are
-     *                  written unquoted
+     *                  written unquoted; called with the canonical name ({@link ScimPath#canonicalName()})
      */
     public ScimFilterTranslator(Predicate<String> nonString) {
+        Objects.requireNonNull(nonString, "nonString");
+        this.resolver = ScimPath::parse;
+        this.nonString = p -> nonString.test(p.canonicalName());
+    }
+
+    /**
+     * Creates a translator that resolves attribute names, e.g. with
+     * {@link ScimSchemaModel#resolve} and {@link ScimSchemaModel#isNonString}.
+     *
+     * @param resolver  resolves an attribute name; throws {@link IllegalArgumentException} for
+     *                  invalid names
+     * @param nonString tells whether an attribute holds booleans or numbers, whose values are
+     *                  written unquoted
+     */
+    public ScimFilterTranslator(Function<String, ScimPath> resolver, Predicate<ScimPath> nonString) {
+        this.resolver = Objects.requireNonNull(resolver, "resolver");
         this.nonString = Objects.requireNonNull(nonString, "nonString");
     }
 
@@ -83,12 +103,12 @@ public class ScimFilterTranslator implements FilterTranslator<String> {
 
     @Override
     public String present(String attribute) {
-        return validateAttribute(attribute) + " pr";
+        return path(attribute).filter("pr", null);
     }
 
     @Override
     public String substring(String attribute, @Nullable String initial, List<String> any, @Nullable String fin) {
-        validateAttribute(attribute);
+        path(attribute);
         List<String> parts = new java.util.ArrayList<>();
         if (initial != null && !initial.isEmpty()) {
             parts.add(compare(attribute, "sw", initial));
@@ -118,9 +138,10 @@ public class ScimFilterTranslator implements FilterTranslator<String> {
     }
 
     private String compare(String attribute, String operator, String value) {
-        validateAttribute(attribute);
+        ScimPath path = path(attribute);
+        boolean unquoted = path.hint() != null ? path.hint() != ScimPath.Hint.STRING : nonString.test(path);
         String v;
-        if (nonString.test(attribute)) {
+        if (unquoted) {
             if (!NON_STRING_VALUE.matcher(value).matches()) {
                 throw new IllegalArgumentException(
                         "invalid non-string SCIM filter value for '" + attribute + "': " + value);
@@ -129,27 +150,14 @@ public class ScimFilterTranslator implements FilterTranslator<String> {
         } else {
             v = quote(value);
         }
-        return attribute + " " + operator + " " + v;
+        return path.filter(operator, v);
     }
 
-    private static String validateAttribute(String attribute) {
-        int separator = attribute == null ? -1 : attribute.lastIndexOf(':');
-        String path = attribute == null ? "" : attribute.substring(separator + 1);
-        if (!ATTRIBUTE_PATH.matcher(path).matches()
-                || (separator >= 0 && !validSchemaUri(attribute.substring(0, separator)))) {
-            throw new IllegalArgumentException("invalid SCIM attribute path: '" + attribute + "'");
-        }
-        return attribute;
-    }
-
-    private static boolean validSchemaUri(String schema) {
-        if (!SCHEMA_URI.matcher(schema).matches()) {
-            return false;
-        }
+    private ScimPath path(String attribute) {
         try {
-            return URI.create(schema).isAbsolute();
-        } catch (IllegalArgumentException e) {
-            return false;
+            return Objects.requireNonNull(resolver.apply(attribute));
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new IllegalArgumentException("invalid SCIM attribute path: '" + attribute + "'", e);
         }
     }
 

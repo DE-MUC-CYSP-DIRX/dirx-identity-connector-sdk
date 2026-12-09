@@ -70,7 +70,8 @@ class ScimResourceWriterTest {
     }
 
     private static ScimResourceWriter writer(ScimSchemaModel model, String objectType, boolean strict, boolean infer) {
-        return new ScimResourceWriter(model, objectType, strict, infer, p -> model.isMultiValued(objectType, p));
+        return new ScimResourceWriter(model, objectType, n -> model.resolve(objectType, n), strict, infer,
+                p -> model.isMultiValued(objectType, p));
     }
 
     private static ScimResourceWriter writer() {

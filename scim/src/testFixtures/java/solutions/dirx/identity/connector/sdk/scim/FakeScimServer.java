@@ -40,10 +40,15 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-/** A minimal in-memory SCIM service provider for tests (Users only, simple filters). */
+/**
+ * A minimal in-memory SCIM service provider for tests (Users only). Filters are {@code eq}
+ * comparisons of simple, sub-attribute and extension paths, or value paths such as
+ * {@code emails[type eq "work" and value eq "x"]}.
+ */
 public final class FakeScimServer implements AutoCloseable {
 
-    private static final Pattern EQ = Pattern.compile("^([\\w.]+) eq \"(.*)\"$");
+    private static final Pattern EQ = Pattern.compile("^([\\w.:-]+) eq \"(.*)\"$");
+    private static final Pattern VALUE_PATH = Pattern.compile("^(\\w+)\\[(.*)]$");
     private static final Pattern PATCH_PATH = Pattern.compile("^(\\w+)(?:\\[(.*)])?(?:\\.(\\$?\\w+))?$");
     private static final Pattern CONDITION = Pattern.compile("^(\\w+) eq (\"(?:[^\"\\\\]|\\\\.)*\"|\\S+)$");
 
@@ -212,7 +217,11 @@ public final class FakeScimServer implements AutoCloseable {
             hits = new ArrayList<>(users.values());
         }
         String filter = query.get("filter");
-        if (filter != null) {
+        Matcher valuePath = filter == null ? null : VALUE_PATH.matcher(filter);
+        if (valuePath != null && valuePath.matches()) {
+            hits = hits.stream().filter(u -> u.path(valuePath.group(1)).valueStream()
+                    .anyMatch(e -> e.isObject() && matches(e, valuePath.group(2)))).toList();
+        } else if (filter != null) {
             Matcher m = EQ.matcher(filter);
             if (!m.matches()) {
                 error(ex, 400, "invalidFilter", "unsupported filter " + filter);
