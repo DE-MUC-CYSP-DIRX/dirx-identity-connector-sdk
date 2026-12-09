@@ -19,656 +19,288 @@
 package solutions.dirx.identity.connector.sdk.scim;
 
 import java.math.BigDecimal;
-import java.math.BigInteger;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.Base64;
-import java.util.Collection;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.function.Function;
-import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
+import solutions.dirx.identity.connector.sdk.api.ConnectorException;
+import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
-import solutions.dirx.identity.connector.sdk.api.model.Modification;
-import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
+import solutions.dirx.identity.connector.sdk.api.model.AttributePath;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
+import solutions.dirx.identity.connector.sdk.api.model.ValueConversion;
 import solutions.dirx.identity.connector.sdk.rest.Json;
-import solutions.dirx.identity.connector.sdk.scim.ScimAttributeDefinition.Type;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Writes connector attributes into SCIM resources, following the naming grammar of
- * {@link ScimPath} and the types of the {@link ScimSchemaModel}:
+ * Writes attribute values as SCIM JSON with the types of a {@link ScimSchemaModel}.
  *
- * <ul>
- *   <li>{@code attr}: the value, or an array for multi-valued attributes; elements of complex
- *       attributes are JSON object strings, or plain values for the {@code value}
- *       sub-attribute</li>
- *   <li>{@code attr.sub}: the sub-attribute of a complex attribute; for multi-valued attributes
- *       the n-th value goes into the n-th element without {@code type}</li>
- *   <li>{@code attr@type[.sub]}: the sub-attribute ({@code value} by default) of the element
- *       with the type; names with the same type share one element</li>
- *   <li>{@code urn:…:attr}: the same inside the extension object, whose URI is added to
- *       {@code schemas}</li>
- * </ul>
- *
- * <p>Values are converted by their type. Invalid values raise an
- * {@link IllegalArgumentException} that names the attribute but never contains the value.
+ * <p>Each value is converted with {@link ValueConversion} to the type of its attribute, then
+ * rendered: strings as strings, booleans as booleans, numbers as numbers, instants as
+ * {@code dateTime} strings, {@code byte[]} as Base64, secrets revealed, and {@link ComplexValue}s
+ * as objects. The schema decides whether an attribute is an array. Complex values nested deeper
+ * than one level are rejected. Extension attributes ({@code urn:…:User:department}) are written
+ * into the object of their schema, whose URI is added to {@code schemas}. Attributes unknown to
+ * the model keep their Java types (several values become an array); with {@code inferValueTypes},
+ * their strings that look like booleans or numbers are written as such.
  */
 final class ScimResourceWriter {
 
-    private static final JsonNodeFactory NODES = Json.mapper().getNodeFactory();
-    private static final Pattern INTEGER = Pattern.compile("-?\\d+");
-    private static final Pattern DECIMAL = Pattern.compile("-?\\d+\\.\\d+");
+    private static final Pattern NUMBER = Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
 
     private final ScimSchemaModel model;
     private final @Nullable String objectType;
-    private final boolean strict;
-    private final boolean infer;
-    private final Predicate<ScimPath> multiValued;
-    private final Function<String, ScimPath> resolver;
+    private final boolean strictSchema;
+    private final boolean inferValueTypes;
+    private final UnaryOperator<AttributePath> resolver;
 
     /**
      * Creates a writer.
      *
-     * @param model       the schema model
-     * @param objectType  the object type
-     * @param resolver    resolves attribute names
-     * @param strict      whether unknown attributes are rejected
-     * @param infer       whether values of unknown attributes are converted to booleans and
-     *                    numbers when they look like ones
-     * @param multiValued tells whether a top-level attribute is multi-valued
+     * @param model           the schema model
+     * @param objectType      the object type
+     * @param strictSchema    reject attributes unknown to the model
+     * @param inferValueTypes write strings of unknown attributes that look like booleans or numbers as such
      */
-    ScimResourceWriter(ScimSchemaModel model, @Nullable String objectType, Function<String, ScimPath> resolver,
-                       boolean strict, boolean infer, Predicate<ScimPath> multiValued) {
+    ScimResourceWriter(ScimSchemaModel model, @Nullable String objectType, boolean strictSchema,
+                       boolean inferValueTypes) {
+        this(model, objectType, strictSchema, inferValueTypes, p -> model.resolve(objectType, p));
+    }
+
+    /**
+     * Creates a writer with a custom resolution of paths.
+     *
+     * @param model           the schema model
+     * @param objectType      the object type
+     * @param strictSchema    reject attributes unknown to the model
+     * @param inferValueTypes write strings of unknown attributes that look like booleans or numbers as such
+     * @param resolver        resolves paths, see {@link ScimSchemaModel#resolve}
+     */
+    ScimResourceWriter(ScimSchemaModel model, @Nullable String objectType, boolean strictSchema,
+                       boolean inferValueTypes, UnaryOperator<AttributePath> resolver) {
         this.model = model;
         this.objectType = objectType;
+        this.strictSchema = strictSchema;
+        this.inferValueTypes = inferValueTypes;
         this.resolver = resolver;
-        this.strict = strict;
-        this.infer = infer;
-        this.multiValued = multiValued;
     }
 
     /**
-     * Resolves an attribute name.
+     * Resolves a path with the model.
      *
-     * @param name the name
-     * @return the path
-     * @throws IllegalArgumentException if the name is invalid, or unknown in strict mode
+     * @param path the path
+     * @return the resolved path
+     * @throws ConnectorException {@link ErrorCode#INVALID_REQUEST} for unknown attributes of a
+     *                            strict schema
      */
-    ScimPath path(String name) {
-        ScimPath path = resolver.apply(name);
-        if (strict && !model.isKnown(objectType, path)) {
-            throw new IllegalArgumentException("unknown SCIM attribute '" + name + "'");
+    AttributePath resolve(AttributePath path) throws ConnectorException {
+        AttributePath resolved = resolver.apply(path);
+        if (strictSchema && !model.isKnown(objectType, resolved)) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, "unknown SCIM attribute '"
+                    + ScimPaths.attributesEntry(resolved) + "'");
         }
-        return path;
+        return resolved;
     }
 
     /**
-     * Builds a new resource.
+     * Resolves an attribute name of a create or replace request, which must not have a
+     * sub-attribute or selector.
      *
-     * @param attributes the attributes
-     * @param schemas    the schema URIs every resource contains
-     * @return the resource, with {@code schemas} first
-     * @throws IllegalArgumentException if a name or value is invalid
+     * @param name the attribute name
+     * @return the resolved attribute name
+     * @throws ConnectorException {@link ErrorCode#INVALID_REQUEST} if the name is invalid
      */
-    ObjectNode toResource(Collection<Attribute> attributes, List<String> schemas) {
-        ObjectNode resource = Json.object();
+    String resolveName(String name) throws ConnectorException {
+        AttributePath path;
+        try {
+            path = AttributePath.parse(name);
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, "invalid SCIM attribute name '" + name + "'", e);
+        }
+        if (path.hasSelector() || path.hasSubAttribute()) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, "invalid SCIM attribute name '" + name
+                    + "': write complex attributes as ComplexValue");
+        }
+        return resolve(path).attribute();
+    }
+
+    /**
+     * Builds a resource from attributes.
+     *
+     * @param attributes  the attributes; values of {@code schemas} are added to the schema URIs
+     * @param baseSchemas the schema URIs of the resource
+     * @return the resource, starting with {@code schemas} if any
+     * @throws ConnectorException {@link ErrorCode#INVALID_REQUEST} for invalid names or value
+     *                            counts, {@link ErrorCode#SCHEMA_VIOLATION} if a value does not
+     *                            fit the type
+     */
+    ObjectNode toResource(List<Attribute> attributes, List<String> baseSchemas) throws ConnectorException {
+        List<String> schemas = new ArrayList<>(baseSchemas);
+        ObjectNode body = Json.object();
         for (Attribute a : attributes) {
-            List<Object> values = nonNull(a.values());
-            if (!values.isEmpty()) {
-                add(resource, path(a.name()), values, true);
+            if (a.values().isEmpty()) {
+                continue;
             }
+            if (a.name().equalsIgnoreCase("schemas")) {
+                for (Object v : a.values()) {
+                    addIgnoreCase(schemas, ValueConversion.toText(v));
+                }
+                continue;
+            }
+            String name = resolveName(a.name());
+            put(body, name, attributeValue(name, a.values()), schemas);
         }
-        List<String> uris = schemaUris(resource, schemas, Set.of());
-        if (uris.isEmpty()) {
-            return resource;
+        ObjectNode resource = Json.object();
+        if (!schemas.isEmpty()) {
+            ArrayNode array = resource.putArray("schemas");
+            schemas.forEach(array::add);
         }
-        ObjectNode ordered = Json.object();
-        ArrayNode array = ordered.putArray("schemas");
-        uris.forEach(array::add);
-        resource.remove("schemas");
-        ordered.setAll(resource);
-        return ordered;
+        resource.setAll(body);
+        return resource;
     }
 
     /**
-     * Applies modifications to a resource read from the provider, for PUT.
+     * Converts the values of a top-level attribute: an array if the attribute is multi-valued,
+     * otherwise one value.
      *
-     * @param resource      the resource
-     * @param modifications the modifications
-     * @param schemas       the schema URIs every resource contains
-     * @throws IllegalArgumentException if a name or value is invalid
+     * @param attribute the resolved attribute name
+     * @param values    the values
+     * @return the JSON value
+     * @throws ConnectorException {@link ErrorCode#INVALID_REQUEST} if a single-valued attribute
+     *                            gets several values, {@link ErrorCode#SCHEMA_VIOLATION} if a value
+     *                            does not fit the type
      */
-    void apply(ObjectNode resource, List<Modification> modifications, List<String> schemas) {
-        Set<String> touched = new LinkedHashSet<>();
-        for (Modification m : modifications) {
-            ScimPath path = path(m.attributeName());
-            if (path.schema() != null) {
-                touched.add(path.schema());
-            }
-            List<Object> values = nonNull(m.values());
-            switch (m.operation()) {
-                case REPLACE -> {
-                    if (path.isTyped() && !values.isEmpty()) {
-                        // keeps the other sub-attributes of the element, e.g. primary
-                        add(resource, path, values, true);
-                    } else {
-                        clear(resource, path);
-                        add(resource, path, values, true);
-                    }
-                }
-                case ADD -> add(resource, path, values, false);
-                case DELETE -> {
-                    if (values.isEmpty()) {
-                        clear(resource, path);
-                    } else {
-                        remove(resource, path, values);
-                    }
-                }
-                default -> throw new IllegalStateException("unexpected operation " + m.operation());
-            }
-        }
-        List<String> uris = schemaUris(resource, schemas, touched);
-        if (!uris.isEmpty() || resource.has("schemas")) {
-            ArrayNode array = NODES.arrayNode();
-            uris.forEach(array::add);
-            resource.set("schemas", array);
-        }
+    JsonNode attributeValue(String attribute, List<Object> values) throws ConnectorException {
+        Optional<AttributeInfo> info = model.attributeInfo(objectType, attribute);
+        boolean multi = info.isPresent() ? info.get().multiValued() || model.isMultiValued(objectType, attribute)
+                : values.size() > 1 || model.isMultiValued(objectType, attribute);
+        return shape(attribute, convert(attribute, values, info.orElse(null), 0), multi);
     }
 
-    private static List<Object> nonNull(List<Object> values) {
-        return values.stream().filter(java.util.Objects::nonNull).toList();
+    /**
+     * Converts the values of a PATCH operation for its target: one value for single-valued
+     * targets and selector targets, an array for multi-valued targets.
+     *
+     * @param path   the resolved target
+     * @param values the values
+     * @return the JSON value
+     * @throws ConnectorException {@link ErrorCode#INVALID_REQUEST} for invalid value counts,
+     *                            {@link ErrorCode#SCHEMA_VIOLATION} if a value does not fit the type
+     */
+    JsonNode patchValue(AttributePath path, List<Object> values) throws ConnectorException {
+        String attribute = path.attribute();
+        String sub = path.subAttribute();
+        Optional<AttributeInfo> top = model.attributeInfo(objectType, attribute);
+        if (sub != null) {
+            Optional<AttributeInfo> info = top.flatMap(i -> i.subAttribute(sub));
+            String name = attribute + "." + sub;
+            boolean multi = info.isPresent() ? info.get().multiValued() : values.size() > 1;
+            return shape(name, convert(name, values, info.orElse(null), 1), multi);
+        }
+        if (path.hasSelector()) {
+            return shape(attribute, convert(attribute, values, top.orElse(null), 0), false);
+        }
+        return attributeValue(attribute, values);
     }
 
-    // ---- schemas ------------------------------------------------------------------------
-
-    private List<String> schemaUris(ObjectNode resource, List<String> base, Set<String> touched) {
-        List<String> uris = new ArrayList<>();
-        for (JsonNode s : resource.path("schemas").values()) {
-            if (s.isString()) {
-                addIgnoreCase(uris, s.asString());
-            }
+    private static JsonNode shape(String name, List<JsonNode> nodes, boolean multi) throws ConnectorException {
+        if (multi) {
+            ArrayNode array = Json.mapper().createArrayNode();
+            nodes.forEach(array::add);
+            return array;
         }
-        base.forEach(u -> addIgnoreCase(uris, u));
-        Set<String> extensions = new LinkedHashSet<>();
-        model.resourceType(objectType).ifPresent(t -> t.extensions().forEach(e -> extensions.add(lower(e.schema()))));
-        touched.forEach(u -> extensions.add(lower(u)));
+        if (nodes.size() != 1) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, "attribute " + name + " takes one value");
+        }
+        return nodes.getFirst();
+    }
+
+    private List<JsonNode> convert(String name, List<Object> values, @Nullable AttributeInfo info, int depth)
+            throws ConnectorException {
+        List<JsonNode> result = new ArrayList<>(values.size());
+        for (Object v : values) {
+            Object converted = info != null ? ValueConversion.convert(name, v, info) : v;
+            result.add(node(name, converted, info, depth));
+        }
+        return result;
+    }
+
+    private JsonNode node(String name, Object value, @Nullable AttributeInfo info, int depth) throws ConnectorException {
+        if (value instanceof ComplexValue complex) {
+            if (depth > 0) {
+                throw new ConnectorException(ErrorCode.INVALID_REQUEST,
+                        "complex values of " + name + " cannot be nested deeper than one level");
+            }
+            ObjectNode object = Json.object();
+            for (Attribute sub : complex.attributes()) {
+                Optional<AttributeInfo> subInfo = info == null ? Optional.empty() : info.subAttribute(sub.name());
+                String subName = subInfo.map(AttributeInfo::name).orElse(sub.name());
+                List<JsonNode> nodes = new ArrayList<>();
+                for (Object v : sub.values()) {
+                    nodes.add(node(name + "." + subName, v, subInfo.orElse(null), depth + 1));
+                }
+                if (!nodes.isEmpty()) {
+                    boolean multi = subInfo.isPresent() ? subInfo.get().multiValued() : nodes.size() > 1;
+                    object.set(subName, shape(name + "." + subName, nodes, multi));
+                }
+            }
+            return object;
+        }
+        if (info == null && inferValueTypes && value instanceof String s) {
+            return infer(s);
+        }
+        return Json.toNode(value);
+    }
+
+    private static JsonNode infer(String value) {
+        String v = value.strip();
+        if (v.equalsIgnoreCase("true") || v.equalsIgnoreCase("false")) {
+            return Json.toNode(Boolean.parseBoolean(v));
+        }
+        if (NUMBER.matcher(v).matches()) {
+            return Json.toNode(new BigDecimal(v));
+        }
+        return Json.toNode(value);
+    }
+
+    /**
+     * Sets a top-level attribute of a resource; extension attributes go into the object of their
+     * schema, whose URI is added to the schema URIs.
+     *
+     * @param resource  the resource
+     * @param attribute the resolved attribute name
+     * @param value     the value
+     * @param schemas   the schema URIs, extended by extension URIs
+     */
+    static void put(ObjectNode resource, String attribute, JsonNode value, List<String> schemas) {
+        int colon = attribute.lastIndexOf(':');
+        if (colon < 0) {
+            resource.set(attribute, value);
+            return;
+        }
+        String uri = attribute.substring(0, colon);
+        ObjectNode extension = null;
         for (Map.Entry<String, JsonNode> e : resource.properties()) {
-            if (e.getValue().isObject() && e.getKey().indexOf(':') > 0 && ScimPath.validSchemaUri(e.getKey())) {
-                addIgnoreCase(uris, e.getKey());
+            if (e.getKey().equalsIgnoreCase(uri) && e.getValue().isObject()) {
+                extension = (ObjectNode) e.getValue();
             }
         }
-        uris.removeIf(u -> extensions.contains(lower(u)) && base.stream().noneMatch(u::equalsIgnoreCase)
-                && existingKey(resource, u) == null);
-        return uris;
+        if (extension == null) {
+            extension = resource.putObject(uri);
+        }
+        extension.set(attribute.substring(colon + 1), value);
+        addIgnoreCase(schemas, uri);
     }
 
     private static void addIgnoreCase(List<String> list, String value) {
-        if (list.stream().noneMatch(value::equalsIgnoreCase)) {
+        if (list.stream().noneMatch(s -> s.equalsIgnoreCase(value))) {
             list.add(value);
         }
-    }
-
-    // ---- write operations ---------------------------------------------------------------
-
-    /**
-     * Adds values. Single-valued targets are replaced; values of multi-valued targets are
-     * appended unless present ({@code append} skips the presence check).
-     */
-    private void add(ObjectNode resource, ScimPath path, List<Object> values, boolean append) {
-        if (values.isEmpty()) {
-            return;
-        }
-        ObjectNode container = container(resource, path, true);
-        String attr = name(container, path.attribute(), definition(path).map(ScimAttributeDefinition::name));
-        String sub = path.valueSubAttribute();
-        if (path.isTyped()) {
-            ObjectNode element = typedElement(array(container, attr), path.type());
-            element.set(subName(path, element), single(path, values));
-        } else if (sub != null && isMultiComplex(path)) {
-            ArrayNode array = array(container, attr);
-            if (append) {
-                List<ObjectNode> untyped = new ArrayList<>();
-                for (JsonNode e : array.values()) {
-                    if (e.isObject() && !e.has("type") && !has(e, sub)) {
-                        untyped.add((ObjectNode) e);
-                    }
-                }
-                for (int i = 0; i < values.size(); i++) {
-                    ObjectNode element = i < untyped.size() ? untyped.get(i) : array.addObject();
-                    element.set(subName(path, element), convert(path, values.get(i)));
-                }
-            } else {
-                for (Object v : values) {
-                    JsonNode converted = convert(path, v);
-                    boolean present = false;
-                    for (JsonNode e : array.values()) {
-                        present |= e.isObject() && matches(field(e, sub), converted);
-                    }
-                    if (!present) {
-                        ObjectNode element = array.addObject();
-                        element.set(subName(path, element), converted);
-                    }
-                }
-            }
-        } else if (sub != null) {
-            ObjectNode object = object(container, attr);
-            object.set(subName(path, object), many(path, values, false));
-        } else if (multiValued.test(path)) {
-            ArrayNode array = array(container, attr);
-            for (Object v : values) {
-                JsonNode converted = convert(path, v);
-                if (append || !contains(array, converted)) {
-                    array.add(converted);
-                }
-            }
-        } else {
-            container.set(attr, many(path, values, false));
-        }
-    }
-
-    /** Removes the values a path addresses. */
-    private void clear(ObjectNode resource, ScimPath path) {
-        ObjectNode container = container(resource, path, false);
-        String attr = container == null ? null : existingKey(container, path.attribute());
-        if (attr == null) {
-            return;
-        }
-        JsonNode target = container.get(attr);
-        String sub = path.valueSubAttribute();
-        if (target.isArray()) {
-            ArrayNode array = (ArrayNode) target;
-            for (int i = array.size() - 1; i >= 0; i--) {
-                JsonNode e = array.get(i);
-                if (path.isTyped() && !isType(e, path.type())) {
-                    continue;
-                }
-                if (sub == null || sub.equalsIgnoreCase("value") || !e.isObject()) {
-                    array.remove(i);
-                } else {
-                    removeField((ObjectNode) e, sub);
-                    if (isEmptyElement(e)) {
-                        array.remove(i);
-                    }
-                }
-            }
-        } else if (sub != null && target.isObject()) {
-            removeField((ObjectNode) target, sub);
-        } else if (sub == null) {
-            container.remove(attr);
-        }
-        cleanUp(resource, container, attr, path);
-    }
-
-    /** Removes the given values (DELETE with values). */
-    private void remove(ObjectNode resource, ScimPath path, List<Object> values) {
-        ObjectNode container = container(resource, path, false);
-        String attr = container == null ? null : existingKey(container, path.attribute());
-        if (attr == null) {
-            return;
-        }
-        List<JsonNode> converted = values.stream().map(v -> convert(path, v)).toList();
-        JsonNode target = container.get(attr);
-        String sub = path.valueSubAttribute();
-        if (target.isArray()) {
-            ArrayNode array = (ArrayNode) target;
-            for (int i = array.size() - 1; i >= 0; i--) {
-                JsonNode e = array.get(i);
-                if (path.isTyped() && !isType(e, path.type())) {
-                    continue;
-                }
-                JsonNode current = sub == null ? e : field(e, sub);
-                if (converted.stream().noneMatch(c -> matches(current, c))) {
-                    continue;
-                }
-                if (sub == null || sub.equalsIgnoreCase("value") || !e.isObject()) {
-                    array.remove(i);
-                } else {
-                    removeField((ObjectNode) e, sub);
-                    if (isEmptyElement(e)) {
-                        array.remove(i);
-                    }
-                }
-            }
-        } else if (sub != null && target.isObject()) {
-            JsonNode current = field(target, sub);
-            if (converted.stream().anyMatch(c -> matches(current, c))) {
-                removeField((ObjectNode) target, sub);
-            }
-        } else if (sub == null && converted.stream().anyMatch(c -> matches(target, c))) {
-            container.remove(attr);
-        }
-        cleanUp(resource, container, attr, path);
-    }
-
-    private static void cleanUp(ObjectNode resource, ObjectNode container, String attr, ScimPath path) {
-        JsonNode target = container.get(attr);
-        if (target != null && target.isContainer() && target.isEmpty()) {
-            container.remove(attr);
-        }
-        if (path.schema() != null && container.isEmpty()) {
-            String key = existingKey(resource, path.schema());
-            if (key != null) {
-                resource.remove(key);
-            }
-        }
-    }
-
-    private static boolean isEmptyElement(JsonNode element) {
-        for (Map.Entry<String, JsonNode> e : element.properties()) {
-            if (!e.getKey().equalsIgnoreCase("type") && !e.getKey().equalsIgnoreCase("primary")) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // ---- JSON navigation ----------------------------------------------------------------
-
-    private static @Nullable ObjectNode container(ObjectNode resource, ScimPath path, boolean create) {
-        if (path.schema() == null) {
-            return resource;
-        }
-        String key = existingKey(resource, path.schema());
-        if (key != null && resource.get(key).isObject()) {
-            return (ObjectNode) resource.get(key);
-        }
-        return create ? resource.putObject(key == null ? path.schema() : key) : null;
-    }
-
-    private static ArrayNode array(ObjectNode container, String attr) {
-        JsonNode node = container.get(attr);
-        if (node != null && node.isArray()) {
-            return (ArrayNode) node;
-        }
-        ArrayNode array = container.putArray(attr);
-        if (node != null && !node.isNull()) {
-            array.add(node);
-        }
-        return array;
-    }
-
-    private static ObjectNode object(ObjectNode container, String attr) {
-        JsonNode node = container.get(attr);
-        if (node != null && node.isObject()) {
-            return (ObjectNode) node;
-        }
-        return container.putObject(attr);
-    }
-
-    private static ObjectNode typedElement(ArrayNode array, @Nullable String type) {
-        for (JsonNode e : array.values()) {
-            if (isType(e, type)) {
-                return (ObjectNode) e;
-            }
-        }
-        ObjectNode element = array.addObject();
-        element.put("type", type);
-        return element;
-    }
-
-    private static boolean isType(JsonNode element, @Nullable String type) {
-        return element.isObject() && type != null && field(element, "type").isString()
-                && field(element, "type").asString().equalsIgnoreCase(type);
-    }
-
-    private static JsonNode field(JsonNode node, String name) {
-        if (!node.isObject()) {
-            return NODES.missingNode();
-        }
-        String key = existingKey((ObjectNode) node, name);
-        return key == null ? NODES.missingNode() : node.get(key);
-    }
-
-    private static boolean has(JsonNode node, String name) {
-        return !field(node, name).isMissingNode();
-    }
-
-    private static void removeField(ObjectNode node, String name) {
-        String key = existingKey(node, name);
-        if (key != null) {
-            node.remove(key);
-        }
-    }
-
-    private static @Nullable String existingKey(ObjectNode node, String name) {
-        for (Map.Entry<String, JsonNode> e : node.properties()) {
-            if (e.getKey().equalsIgnoreCase(name)) {
-                return e.getKey();
-            }
-        }
-        return null;
-    }
-
-    private static String name(ObjectNode node, String name, Optional<String> defined) {
-        String key = existingKey(node, name);
-        return key != null ? key : defined.orElse(name);
-    }
-
-    private String subName(ScimPath path, ObjectNode element) {
-        String sub = path.valueSubAttribute();
-        if (sub == null) {
-            throw new IllegalStateException("path without sub-attribute: " + path);
-        }
-        Optional<String> defined = model.valueDefinition(objectType, path).map(ScimAttributeDefinition::name);
-        return name(element, sub, defined);
-    }
-
-    private Optional<ScimAttributeDefinition> definition(ScimPath path) {
-        return model.definition(objectType, path);
-    }
-
-    private boolean isMultiComplex(ScimPath path) {
-        return multiValued.test(path.parent());
-    }
-
-    /**
-     * Tells whether the attribute of a path is multi-valued.
-     *
-     * @param path the path
-     * @return {@code true} if multi-valued
-     */
-    boolean isMultiValued(ScimPath path) {
-        return multiValued.test(path);
-    }
-
-    private static boolean contains(ArrayNode array, JsonNode value) {
-        for (JsonNode e : array.values()) {
-            if (matches(e, value)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** Compares values; complex elements match by their {@code value} sub-attribute if both have one. */
-    static boolean matches(JsonNode current, JsonNode value) {
-        if (current.isMissingNode()) {
-            return false;
-        }
-        if (current.equals(value)) {
-            return true;
-        }
-        if (current.isObject() && value.isObject()) {
-            JsonNode a = field(current, "value");
-            JsonNode b = field(value, "value");
-            return !a.isMissingNode() && matches(a, b);
-        }
-        if (current.isObject() != value.isObject()) {
-            JsonNode element = current.isObject() ? current : value;
-            JsonNode scalar = current.isObject() ? value : current;
-            return matches(field(element, "value"), scalar);
-        }
-        return current.isValueNode() && value.isValueNode() && current.asString().equals(value.asString());
-    }
-
-    // ---- values ---------------------------------------------------------------------------
-
-    private JsonNode single(ScimPath path, List<Object> values) {
-        if (values.size() != 1) {
-            throw new IllegalArgumentException("SCIM attribute '" + path.canonicalName() + "' takes a single value");
-        }
-        return convert(path, values.getFirst());
-    }
-
-    private JsonNode many(ScimPath path, List<Object> values, boolean asArray) {
-        if (values.size() == 1 && !asArray) {
-            return convert(path, values.getFirst());
-        }
-        ArrayNode array = NODES.arrayNode();
-        values.forEach(v -> array.add(convert(path, v)));
-        return array;
-    }
-
-    /**
-     * Converts a value by the type of the path: booleans, integers and decimals become JSON
-     * booleans and numbers, date-times are validated, binary values are Base64 encoded, complex
-     * values are JSON objects. Values of unknown attributes are sent as given (JSON object strings
-     * as objects), or inferred if enabled.
-     *
-     * @param path  the path
-     * @param value the value
-     * @return the JSON value
-     * @throws IllegalArgumentException if the value does not match the type; the message does
-     *                                  not contain the value
-     */
-    JsonNode convert(ScimPath path, Object value) {
-        if (path.hint() == null && !model.isKnown(objectType, path)) {
-            return infer ? infer(value) : ScimPatch.toNode(value);
-        }
-        Type type = model.type(objectType, path);
-        try {
-            return switch (type) {
-                case BOOLEAN -> toBoolean(value);
-                case INTEGER -> toInteger(value);
-                case DECIMAL -> toDecimal(value);
-                case DATE_TIME -> toDateTime(value);
-                case BINARY -> toBinary(value);
-                case COMPLEX -> toComplex(path, value);
-                case STRING, REFERENCE -> NODES.stringNode(text(value));
-            };
-        } catch (IllegalArgumentException | DateTimeParseException e) {
-            throw new IllegalArgumentException("invalid value for SCIM attribute '" + path.canonicalName()
-                    + "': expected " + type.scimName(), null);
-        }
-    }
-
-    private static String text(Object value) {
-        return switch (value) {
-            case String s -> s;
-            case SecretValue s -> s.reveal();
-            case byte[] bytes -> Base64.getEncoder().encodeToString(bytes);
-            default -> String.valueOf(value);
-        };
-    }
-
-    private static JsonNode toBoolean(Object value) {
-        if (value instanceof Boolean b) {
-            return NODES.booleanNode(b);
-        }
-        if (value instanceof String s) {
-            String v = s.strip().toLowerCase(Locale.ROOT);
-            if (v.equals("true") || v.equals("false")) {
-                return NODES.booleanNode(Boolean.parseBoolean(v));
-            }
-        }
-        throw new IllegalArgumentException();
-    }
-
-    private static JsonNode toInteger(Object value) {
-        return switch (value) {
-            case Integer i -> NODES.numberNode(i);
-            case Long l -> integral(l);
-            case String s -> integral(Long.parseLong(s.strip()));
-            default -> throw new IllegalArgumentException();
-        };
-    }
-
-    private static JsonNode integral(long value) {
-        return value == (int) value ? NODES.numberNode((int) value) : NODES.numberNode(value);
-    }
-
-    private static JsonNode toDecimal(Object value) {
-        return switch (value) {
-            case Integer i -> NODES.numberNode(i);
-            case Long l -> integral(l);
-            case String s -> NODES.numberNode(new BigDecimal(s.strip()));
-            default -> throw new IllegalArgumentException();
-        };
-    }
-
-    private static JsonNode toDateTime(Object value) {
-        if (!(value instanceof String s)) {
-            throw new IllegalArgumentException();
-        }
-        DateTimeFormatter.ISO_DATE_TIME.parse(s.strip());
-        return NODES.stringNode(s.strip());
-    }
-
-    private static JsonNode toBinary(Object value) {
-        if (value instanceof byte[] bytes) {
-            return NODES.stringNode(Base64.getEncoder().encodeToString(bytes));
-        }
-        if (value instanceof String s) {
-            Base64.getDecoder().decode(s.strip());
-            return NODES.stringNode(s.strip());
-        }
-        throw new IllegalArgumentException();
-    }
-
-    private JsonNode toComplex(ScimPath path, Object value) {
-        if (value instanceof String s) {
-            String v = s.strip();
-            if (v.startsWith("{")) {
-                try {
-                    JsonNode node = Json.mapper().readTree(v);
-                    if (node.isObject()) {
-                        return node;
-                    }
-                } catch (JacksonException e) {
-                    throw new IllegalArgumentException();
-                }
-            }
-        }
-        boolean hasValue = path.subAttribute() == null && !path.isTyped()
-                && model.definition(objectType, path).flatMap(d -> d.subAttribute("value")).isPresent();
-        if (!hasValue) {
-            throw new IllegalArgumentException();
-        }
-        ObjectNode element = NODES.objectNode();
-        element.set("value", convert(ScimPath.of(path.schema(), path.attribute(), null, "value"), value));
-        return element;
-    }
-
-    private static JsonNode infer(Object value) {
-        if (value instanceof String s) {
-            String v = s.strip();
-            if (v.equalsIgnoreCase("true") || v.equalsIgnoreCase("false")) {
-                return NODES.booleanNode(Boolean.parseBoolean(v.toLowerCase(Locale.ROOT)));
-            }
-            if (INTEGER.matcher(v).matches() || DECIMAL.matcher(v).matches()) {
-                if (v.indexOf('.') >= 0) {
-                    return NODES.numberNode(new BigDecimal(v));
-                }
-                BigInteger number = new BigInteger(v);
-                return number.bitLength() < 64 ? integral(number.longValue()) : NODES.numberNode(number);
-            }
-        }
-        return ScimPatch.toNode(value);
-    }
-
-    private static String lower(String s) {
-        return s.toLowerCase(Locale.ROOT);
     }
 }

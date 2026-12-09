@@ -39,13 +39,14 @@ import solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
 import solutions.dirx.identity.connector.sdk.rest.Json;
 import tools.jackson.databind.JsonNode;
 
-/** Group membership from the group side ({@code members.value}) and the user side ({@code groups}). */
+/** Group membership from the group side ({@code members}) and the user side ({@code groups}). */
 class ScimMembershipTest {
 
     private FakeScimServer server;
@@ -99,25 +100,29 @@ class ScimMembershipTest {
                 .map(r -> r.method() + " " + r.body()).toList();
     }
 
+    private static ComplexValue member(String id) {
+        return ComplexValue.of("value", id);
+    }
+
     @Test
-    void groupSideMembersValueAddRemoveAndReplace() throws Exception {
+    void groupSideMembersAddRemoveAndReplace() throws Exception {
         connector();
         String u1 = createUser("u1");
         String u2 = createUser("u2");
         String u3 = createUser("u3");
         String g = connector.create(new CreateRequest("Group", Identifier.of("admins"),
-                List.of(Attribute.of("displayName", "admins"), Attribute.of("members.value", u1)))).identifier().value();
+                List.of(Attribute.of("displayName", "admins"), Attribute.of("members", member(u1))))).identifier().value();
         assertEquals(List.of(u1), server.memberIds(g));
 
-        update("Group", g, Modification.add("members.value", u2, u3));
+        update("Group", g, Modification.add("members", member(u2), member(u3)));
         assertEquals(List.of(u1, u2, u3), server.memberIds(g));
 
-        update("Group", g, Modification.delete("members.value", u2));
+        update("Group", g, Modification.removeValues("members", u2));
         assertEquals(List.of(u1, u3), server.memberIds(g));
         assertTrue(server.requests.getLast().body().contains("members[value eq \\\"" + u2 + "\\\"]"),
                 server.requests.getLast().body());
 
-        update("Group", g, Modification.replace("members.value", u2));
+        update("Group", g, Modification.replace("members", u2));
         assertEquals(List.of(u2), server.memberIds(g));
     }
 
@@ -127,7 +132,7 @@ class ScimMembershipTest {
         String g1 = server.addGroup("g1");
         String g2 = server.addGroup("g2");
 
-        String id = createUser("jdoe", Attribute.of("groups", g1), Attribute.of("groups.value", g2));
+        String id = createUser("jdoe", Attribute.of("groups", g1, member(g2)));
 
         assertEquals(List.of(id), server.memberIds(g1));
         assertEquals(List.of(id), server.memberIds(g2));
@@ -142,25 +147,38 @@ class ScimMembershipTest {
     }
 
     @Test
-    void updateAddsAndDeletesMembershipWithGroupPatches() throws Exception {
+    void updateAddsAndRemovesMembershipWithGroupPatches() throws Exception {
         connector();
         String g1 = server.addGroup("g1");
         String g2 = server.addGroup("g2");
         String id = createUser("jdoe");
 
-        update("User", id, Modification.add("groups.value", g1, g2), Modification.replace("displayName", "John"));
+        update("User", id, Modification.add("groups", g1, member(g2)), Modification.replace("displayName", "John"));
         assertEquals(List.of(id), server.memberIds(g1));
         assertEquals(List.of(id), server.memberIds(g2));
         assertEquals("John", server.users().get(id).path("displayName").asString());
 
         server.requests.clear();
-        update("User", id, Modification.delete("groups", "{\"value\":\"" + g1 + "\",\"display\":\"g1\"}"));
+        update("User", id, Modification.removeValues("groups", g1));
         assertEquals(List.of(), server.memberIds(g1));
         assertEquals(List.of(id), server.memberIds(g2));
         assertEquals(List.of(), userWrites());
         JsonNode op = groupPatches().getFirst().path("Operations").get(0);
         assertEquals("remove", op.path("op").asString());
         assertEquals("members[value eq \"" + id + "\"]", op.path("path").asString());
+    }
+
+    @Test
+    void addOnlyDoesNotReadTheUser() throws Exception {
+        connector();
+        String g1 = server.addGroup("g1");
+        String id = createUser("jdoe");
+        server.requests.clear();
+
+        update("User", id, Modification.add("groups", g1));
+
+        assertEquals(List.of(id), server.memberIds(g1));
+        assertEquals(0, server.requests.stream().filter(r -> r.method().equals("GET")).count());
     }
 
     @Test
@@ -174,7 +192,7 @@ class ScimMembershipTest {
         server.groups().get(g2).withArray("members").addObject().put("value", id);
         server.requests.clear();
 
-        update("User", id, Modification.replace("groups.value", g2, g3));
+        update("User", id, Modification.replace("groups", g2, member(g3)));
 
         assertEquals(List.of(), server.memberIds(g1));
         assertEquals(List.of(id), server.memberIds(g2));
@@ -182,9 +200,25 @@ class ScimMembershipTest {
         assertEquals(2, groupPatches().size(), "g2 is unchanged");
         assertTrue(server.requests.getFirst().uri().contains("attributes=groups"), server.requests.getFirst().uri());
 
-        update("User", id, Modification.delete("groups"));
+        update("User", id, Modification.remove("groups"));
         assertEquals(List.of(), server.memberIds(g2));
         assertEquals(List.of(), server.memberIds(g3));
+    }
+
+    @Test
+    void removeWithOrSelectorLeavesSeveralGroups() throws Exception {
+        connector();
+        String id = createUser("jdoe");
+        String g1 = server.addGroup("g1", id);
+        String g2 = server.addGroup("g2", id);
+        String g3 = server.addGroup("g3", id);
+
+        update("User", id, Modification.removeValues("groups", g1, g3, "not-a-member"));
+
+        assertEquals(List.of(), server.memberIds(g1));
+        assertEquals(List.of(id), server.memberIds(g2));
+        assertEquals(List.of(), server.memberIds(g3));
+        assertEquals(2, groupPatches().size());
     }
 
     @Test
@@ -205,13 +239,15 @@ class ScimMembershipTest {
     }
 
     @Test
-    void readReturnsGroupsValue() throws Exception {
+    void readReturnsGroupsAsComplexValues() throws Exception {
         connector();
         String id = createUser("jdoe");
         String g1 = server.addGroup("g1", id);
         List<ConnectorObject> found = new ArrayList<>();
         connector.search(SearchRequest.read("User", Identifier.of(id)), found::add);
-        assertEquals(List.of(g1), found.getFirst().attribute("groups.value").orElseThrow().values());
+        ComplexValue group = (ComplexValue) found.getFirst().attribute("groups").orElseThrow().values().getFirst();
+        assertEquals(g1, group.first("value").orElseThrow());
+        assertEquals("g1", group.first("display").orElseThrow());
     }
 
     @Test
@@ -233,12 +269,24 @@ class ScimMembershipTest {
     }
 
     @Test
-    void rejectsUnwritableGroupsNames() throws Exception {
+    void rejectsUnsupportedMembershipModifications() throws Exception {
         connector();
         String id = createUser("jdoe");
-        ConnectorException e = assertThrows(ConnectorException.class,
-                () -> update("User", id, Modification.add("groups.display", "x")));
-        assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
-        assertEquals(List.of(), userWrites().stream().filter(w -> w.startsWith("PATCH")).toList());
+        server.requests.clear();
+        for (Modification m : List.of(Modification.add("groups.display", "x"),
+                Modification.replace("groups[value eq \"1\"]", member("2")),
+                Modification.remove("groups[display eq \"g1\"]"),
+                Modification.add("groups", ComplexValue.of("display", "no value")))) {
+            ConnectorException e = assertThrows(ConnectorException.class, () -> update("User", id, m), m.toString());
+            assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode(), m.toString());
+        }
+        assertEquals(List.of(), server.requests.stream().filter(r -> !r.method().equals("GET")).toList());
+    }
+
+    @Test
+    void schemaKeepsGroupsReadOnly() throws Exception {
+        connector();
+        var groups = connector.schema().objectClass("User").orElseThrow().attribute("groups").orElseThrow();
+        assertTrue(!groups.creatable() && !groups.updatable(), groups.toString());
     }
 }

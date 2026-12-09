@@ -51,7 +51,7 @@ public record ScimResourceType(String name, String endpoint, String schema, List
          */
         public Extension {
             Objects.requireNonNull(schema, "schema");
-            if (!ScimPath.validSchemaUri(schema)) {
+            if (!ScimSchemaModel.validSchemaUri(schema)) {
                 throw new IllegalArgumentException("invalid SCIM schema URI '" + schema + "'");
             }
         }
@@ -78,7 +78,7 @@ public record ScimResourceType(String name, String endpoint, String schema, List
         if (name.isEmpty() || endpoint.isEmpty()) {
             throw new IllegalArgumentException("SCIM resource type needs a name and an endpoint");
         }
-        if (!ScimPath.validSchemaUri(schema)) {
+        if (!ScimSchemaModel.validSchemaUri(schema)) {
             throw new IllegalArgumentException("invalid SCIM schema URI '" + schema + "'");
         }
         extensions = extensions == null ? List.of() : List.copyOf(extensions);

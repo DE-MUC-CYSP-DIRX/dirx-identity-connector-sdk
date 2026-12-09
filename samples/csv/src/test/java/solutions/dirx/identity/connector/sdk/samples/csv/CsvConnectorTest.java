@@ -19,6 +19,7 @@
 package solutions.dirx.identity.connector.sdk.samples.csv;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -29,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -39,9 +41,13 @@ import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.UpdateResult;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.ObjectClassInfo;
+import solutions.dirx.identity.connector.sdk.api.model.SearchFilter;
 import solutions.dirx.identity.connector.sdk.test.ConnectorTestKit;
 
 class CsvConnectorTest {
@@ -81,7 +87,7 @@ class CsvConnectorTest {
             assertEquals(List.of("admin", "user"), alice.attribute("Roles").orElseThrow().strings());
 
             kit.update("User", Identifier.of("alice"), Modification.add("roles", "auditor"),
-                    Modification.delete("roles", "admin"));
+                    Modification.removeValues("roles", "admin"));
             assertEquals(List.of("user", "auditor"),
                     kit.read("User", Identifier.of("alice")).orElseThrow().attribute("Roles").orElseThrow().strings());
 
@@ -113,6 +119,111 @@ class CsvConnectorTest {
                 MapConnectorConfiguration.builder().property(CsvConnector.PROP_FILE, dir.resolve("none.csv").toString())
                         .build()));
         assertEquals(ErrorCode.CONFIGURATION, e.getErrorCode());
+    }
+
+    @Test
+    void plainColumnsAreMultiValuedStrings() throws Exception {
+        Path file = dir.resolve("plain.csv");
+        Files.writeString(file, "id,Last Name,mail\r\nbob,Smith,b@example.com\r\n", StandardCharsets.UTF_8);
+        try (ConnectorTestKit kit = ConnectorTestKit.open(new CsvConnector(), MapConnectorConfiguration.builder()
+                .property(CsvConnector.PROP_FILE, file.toString()).build())) {
+            ObjectClassInfo oc = kit.schema().objectClass("Account").orElseThrow();
+            assertEquals(List.of("id", "Last Name", "mail"), oc.attributes().stream().map(AttributeInfo::name).toList());
+            assertTrue(oc.attribute("id").orElseThrow().required());
+            assertFalse(oc.attribute("id").orElseThrow().multiValued());
+            assertTrue(oc.attributes().stream().skip(1).allMatch(a -> a.multiValued() && !a.isComplex()));
+            assertEquals(List.of("Smith"),
+                    kit.read("Account", Identifier.of("bob")).orElseThrow().attribute("Last Name").orElseThrow().strings());
+            kit.update("Account", Identifier.of("bob"), Modification.add("mail", "c@example.com"));
+        }
+        assertEquals("id,Last Name,mail\r\nbob,Smith,b@example.com|c@example.com\r\n", Files.readString(file));
+    }
+
+    @Test
+    void structuredAttributesRoundTripThroughFlatColumns() throws Exception {
+        Path file = dir.resolve("users.csv");
+        try (ConnectorTestKit kit = ConnectorTestKit.open(new CsvConnector(), MapConnectorConfiguration.builder()
+                .property(CsvConnector.PROP_FILE, file.toString())
+                .property(CsvConnector.PROP_COLUMNS, "id", "name.givenName", "emails@work", "emails@work.primary{b}",
+                        "emails@home", "roles")
+                .build())) {
+            ObjectClassInfo oc = kit.schema().objectClass("Account").orElseThrow();
+            assertFalse(oc.attribute("name").orElseThrow().multiValued());
+            assertTrue(oc.attribute("emails").orElseThrow().isComplex());
+            assertTrue(oc.attribute("emails").orElseThrow().multiValued());
+            List<Attribute> structured = List.of(
+                    Attribute.of("name", ComplexValue.of("givenName", "Barbara")),
+                    new Attribute("emails", List.of(ComplexValue.of("value", "w@example.com", "type", "work",
+                            "primary", true), ComplexValue.of("value", "h@example.com", "type", "home"))),
+                    Attribute.of("roles", "admin", "user"));
+            kit.create(new CreateRequest("Account", Identifier.of("u1"), structured));
+            assertEquals("id,name.givenName,emails@work,emails@work.primary{b},emails@home,roles\r\n"
+                    + "u1,Barbara,w@example.com,true,h@example.com,admin|user\r\n", Files.readString(file));
+
+            ConnectorObject read = kit.read("Account", Identifier.of("u1")).orElseThrow();
+            assertEquals(structured.get(0), read.attribute("name").orElseThrow());
+            assertEquals(Set.copyOf(structured.get(1).values()), Set.copyOf(read.attribute("emails").orElseThrow().values()));
+            assertEquals(1, kit.search("Account", new SearchFilter.ElementMatch("emails", new SearchFilter.And(List.of(
+                    new SearchFilter.Equals("type", "work"), new SearchFilter.Equals("primary", true))))).size());
+            assertEquals(1, kit.search("Account", new SearchFilter.Equals("name.givenName", "barbara")).size());
+
+            kit.update("Account", Identifier.of("u1"), Modification.replace("emails[type eq \"home\"].value", "h2@example.com"),
+                    Modification.remove("name.givenName"));
+            assertEquals("id,name.givenName,emails@work,emails@work.primary{b},emails@home,roles\r\n"
+                    + "u1,,w@example.com,true,h2@example.com,admin|user\r\n", Files.readString(file));
+        }
+    }
+
+    @Test
+    void jsonColumnsHoldElementsLosslessly() throws Exception {
+        Path file = dir.resolve("json.csv");
+        try (ConnectorTestKit kit = ConnectorTestKit.open(new CsvConnector(), MapConnectorConfiguration.builder()
+                .property(CsvConnector.PROP_FILE, file.toString())
+                .property(CsvConnector.PROP_COLUMNS, "id", "emails")
+                .property(CsvConnector.PROP_JSON_COLUMNS, "emails")
+                .build())) {
+            List<Object> emails = List.of(ComplexValue.of("value", "w@example.com", "type", "work", "primary", true),
+                    ComplexValue.of("value", "x@example.com", "display", "Mr. X"));
+            kit.create(new CreateRequest("Account", Identifier.of("u1"), List.of(new Attribute("emails", emails))));
+            assertEquals("id,emails\r\nu1,\"{\"\"value\"\":\"\"w@example.com\"\",\"\"type\"\":\"\"work\"\",\"\"primary\"\":true}"
+                    + "|{\"\"value\"\":\"\"x@example.com\"\",\"\"display\"\":\"\"Mr. X\"\"}\"\r\n", Files.readString(file));
+            assertEquals(emails, kit.read("Account", Identifier.of("u1")).orElseThrow().attribute("emails")
+                    .orElseThrow().values());
+        }
+    }
+
+    @Test
+    void valuesTheColumnsCannotHoldAreRejected() throws Exception {
+        Path file = dir.resolve("typed.csv");
+        try (ConnectorTestKit kit = ConnectorTestKit.open(new CsvConnector(), MapConnectorConfiguration.builder()
+                .property(CsvConnector.PROP_FILE, file.toString())
+                .property(CsvConnector.PROP_COLUMNS, "id", "emails@work")
+                .build())) {
+            kit.create(new CreateRequest("Account", Identifier.of("u1"),
+                    List.of(Attribute.of("emails", ComplexValue.of("value", "w@example.com", "type", "work")))));
+            String before = Files.readString(file);
+            assertViolation(() -> kit.update("Account", Identifier.of("u1"),
+                    Modification.add("emails", ComplexValue.of("value", "w2@example.com", "type", "work"))));
+            assertViolation(() -> kit.update("Account", Identifier.of("u1"),
+                    Modification.add("emails[type eq \"work\"].primary", true)));
+            assertViolation(() -> kit.create(new CreateRequest("Account", Identifier.of("u2"),
+                    List.of(Attribute.of("emails", ComplexValue.of("value", "untyped@example.com"))))));
+            assertEquals(before, Files.readString(file));
+        }
+    }
+
+    @Test
+    void conflictingColumnsAreAConfigurationError() {
+        ConnectorException e = assertThrows(ConnectorException.class, () -> ConnectorTestKit.open(new CsvConnector(),
+                MapConnectorConfiguration.builder().property(CsvConnector.PROP_FILE, dir.resolve("bad.csv").toString())
+                        .property(CsvConnector.PROP_COLUMNS, "id", "name", "name.givenName").build()));
+        assertEquals(ErrorCode.CONFIGURATION, e.getErrorCode());
+    }
+
+    private static void assertViolation(Call call) {
+        ConnectorException e = assertThrows(ConnectorException.class, call::run);
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, e.getErrorCode());
+        assertTrue(String.valueOf(e.getMessage()).contains("emails"), e.getMessage());
     }
 
     private static void assertCode(ErrorCode expected, Call call) {

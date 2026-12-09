@@ -21,7 +21,13 @@ package solutions.dirx.identity.connector.sdk.api.model;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeType;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.ObjectClassInfo;
 
 class FilterEvaluatorTest {
 
@@ -68,5 +74,78 @@ class FilterEvaluatorTest {
                 Filters.or(Filters.eq("age", "1"), Filters.eq("age", "42"))), user));
         assertFalse(FilterEvaluator.matches(Filters.not(Filters.present("cn")), user));
         assertFalse(FilterEvaluator.matches(Filters.present("password"), user));
+    }
+
+    private static final ObjectClassInfo SCHEMA = ObjectClassInfo.of("user",
+            AttributeInfo.of("code", AttributeType.STRING).asCaseExact(),
+            AttributeInfo.of("active", AttributeType.BOOLEAN),
+            AttributeInfo.of("n", AttributeType.INTEGER).asMultiValued(),
+            AttributeInfo.of("since", AttributeType.DATE_TIME),
+            AttributeInfo.complex("emails", AttributeInfo.of("value", AttributeType.STRING),
+                    AttributeInfo.of("type", AttributeType.STRING),
+                    AttributeInfo.of("primary", AttributeType.BOOLEAN)).asMultiValued());
+
+    private final ConnectorObject typed = ConnectorObject.builder("user", Identifier.of("3"))
+            .attribute("code", "AbC")
+            .attribute("active", true)
+            .attribute("n", 1, 2)
+            .attribute("since", Instant.parse("2026-01-01T00:00:00Z"))
+            .attribute("emails", ComplexValue.of("value", "w@x", "type", "work"),
+                    ComplexValue.of("value", "h@x", "type", "home", "primary", true))
+            .build();
+
+    private boolean matches(SearchFilter f) {
+        return FilterEvaluator.matches(f, typed, SCHEMA);
+    }
+
+    @Test
+    void caseExactAndConversion() {
+        assertTrue(matches(Filters.eq("code", "AbC")));
+        assertFalse(matches(Filters.eq("code", "abc")));
+        assertTrue(FilterEvaluator.matches(Filters.eq("code", "abc"), typed));
+        assertTrue(matches(Filters.eq("active", "TRUE")));
+        assertTrue(matches(Filters.eq("n", "2")));
+        assertTrue(matches(Filters.eq("n", new BigDecimal("2.0"))));
+        assertTrue(matches(Filters.eq("n", 2L)));
+        assertFalse(matches(Filters.eq("n", "two")));
+        assertTrue(matches(Filters.gt("since", "2026-01-01T01:00:00+02:00")));
+        assertFalse(matches(Filters.gt("since", "2025-12-31T23:00:00-02:00")));
+        assertTrue(FilterEvaluator.matches(Filters.eq("age", 42L), user));
+        assertTrue(FilterEvaluator.matches(Filters.eq("age", new BigDecimal("42")), user));
+    }
+
+    @Test
+    void multiValuedComparisons() {
+        assertTrue(matches(Filters.gt("n", 1)));
+        assertFalse(matches(Filters.gt("n", 2)));
+        assertTrue(matches(Filters.lt("n", 2)));
+        assertTrue(matches(Filters.ne("n", 1)));
+        assertFalse(matches(Filters.not(Filters.eq("n", 1))));
+        assertTrue(matches(Filters.ne("code", "x")));
+        assertFalse(matches(Filters.ne("missing", "x")));
+    }
+
+    @Test
+    void subAttributeLeavesAndElementMatch() {
+        assertTrue(matches(Filters.eq("emails.type", "work")));
+        assertTrue(matches(Filters.eq("emails", "h@x")));
+        assertTrue(matches(Filters.present("emails.primary")));
+        SearchFilter both = Filters.and(Filters.eq("emails.type", "work"), Filters.eq("emails.primary", true));
+        assertTrue(matches(both));
+        assertFalse(matches(Filters.elementMatch("emails",
+                Filters.and(Filters.eq("type", "work"), Filters.eq("primary", true)))));
+        assertTrue(matches(Filters.elementMatch("emails",
+                Filters.and(Filters.eq("type", "home"), Filters.eq("primary", "true")))));
+        assertTrue(matches(Filters.elementMatch("n", Filters.eq("value", 2))));
+        assertTrue(matches(Filters.parse("emails[type eq \"home\" and value ew \"@x\"]")));
+    }
+
+    @Test
+    void secretsNeverMatch() {
+        assertFalse(FilterEvaluator.matches(Filters.eq("password", "secret"), user));
+        assertFalse(FilterEvaluator.matches(Filters.ne("password", "x"), user));
+        assertFalse(FilterEvaluator.matches(Filters.startsWith("password", "s"), user));
+        assertTrue(FilterEvaluator.matches(Filters.not(Filters.eq("password", "secret")), user));
+        assertTrue(List.of(user).stream().noneMatch(u -> FilterEvaluator.matches(Filters.gt("password", "a"), u)));
     }
 }

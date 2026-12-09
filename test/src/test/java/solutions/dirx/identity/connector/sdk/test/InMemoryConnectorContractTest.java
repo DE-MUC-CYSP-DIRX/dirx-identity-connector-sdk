@@ -29,6 +29,7 @@ import solutions.dirx.identity.connector.sdk.api.model.Attribute;
 import solutions.dirx.identity.connector.sdk.api.model.Filters;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
+import solutions.dirx.identity.connector.sdk.api.model.Schema;
 import solutions.dirx.identity.connector.sdk.api.model.SearchFilter;
 import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
 
@@ -36,7 +37,7 @@ class InMemoryConnectorContractTest extends ConnectorContractTests {
 
     @Override
     protected Connector newConnector() {
-        return new InMemoryConnector();
+        return new InMemoryConnector(Schema.of(structuredSchema("user")));
     }
 
     @Override

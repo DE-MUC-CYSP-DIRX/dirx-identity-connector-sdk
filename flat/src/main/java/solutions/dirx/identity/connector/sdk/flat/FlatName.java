@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-package solutions.dirx.identity.connector.sdk.scim;
+package solutions.dirx.identity.connector.sdk.flat;
 
 import java.net.URI;
 import java.util.Locale;
@@ -26,8 +26,8 @@ import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 
 /**
- * An attribute name of the SCIM connector, as produced by a DirX Identity mapping, and its
- * renderings in SCIM requests.
+ * A flat attribute name, as produced by a DirX Identity mapping or used as a CSV column, which
+ * stands for a part of a structured attribute.
  *
  * <p>Grammar:
  * <pre>
@@ -40,22 +40,29 @@ import org.jspecify.annotations.Nullable;
  * {@code addresses@work.locality}, {@code members.value},
  * {@code urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department} and
  * {@code employeeNumber{s}}. The canonical separator between schema URI and attribute is
- * {@code :} (RFC 7644, section 3.10); the forms with {@code ::} and {@code .} are normalized.
+ * {@code :}; the forms with {@code ::} and {@code .} are normalized. {@code attr@type} selects the
+ * element of the multi-valued complex attribute {@code attr} whose {@code type} sub-attribute is
+ * {@code type}; without explicit sub-attribute it stands for the {@code value} sub-attribute of that
+ * element ({@code emails@work.value} is the same as {@code emails@work}).
  *
- * <p>Instances are immutable. Names are compared case-insensitively, as SCIM attribute names
- * and schema URIs are case-insensitive (RFC 7643, section 2.1).
+ * <p>Instances are immutable. Names are compared case-insensitively.
  */
-public final class ScimPath {
+public final class FlatName {
 
-    /** Explicit value type of a name, overriding the schema type. */
+    /** Explicit value type of a name. */
     public enum Hint {
-        /** {@code {b}}: the value is sent as JSON boolean. */
+        /** {@code {b}}: values are {@link Boolean}s. */
         BOOLEAN,
-        /** {@code {n}}: the value is sent as JSON number. */
+        /** {@code {n}}: values are numbers ({@link Long} or {@link java.math.BigDecimal}). */
         NUMBER,
-        /** {@code {s}}: the value is sent as JSON string. */
+        /** {@code {s}}: values are {@link String}s. */
         STRING
     }
+
+    /** The sub-attribute that holds the type of an element ({@code attr@type}). */
+    public static final String TYPE_SUB_ATTRIBUTE = "type";
+    /** The sub-attribute that holds the value of an element. */
+    public static final String VALUE_SUB_ATTRIBUTE = "value";
 
     private static final String ATTR = "[A-Za-z][A-Za-z0-9_-]*";
     private static final Pattern ATTRIBUTE = Pattern.compile(ATTR);
@@ -72,13 +79,13 @@ public final class ScimPath {
     private final @Nullable String subAttribute;
     private final @Nullable Hint hint;
 
-    private ScimPath(@Nullable String schema, String attribute, @Nullable String type,
+    private FlatName(@Nullable String schema, String attribute, @Nullable String type,
                      @Nullable String subAttribute, @Nullable Hint hint) {
         this.schema = schema;
         this.attribute = attribute;
         this.type = type;
         // emails@work.value is the same as emails@work
-        this.subAttribute = type != null && "value".equalsIgnoreCase(subAttribute) ? null : subAttribute;
+        this.subAttribute = type != null && VALUE_SUB_ATTRIBUTE.equalsIgnoreCase(subAttribute) ? null : subAttribute;
         this.hint = hint;
     }
 
@@ -88,10 +95,10 @@ public final class ScimPath {
      * upper-case letter (the resource segment, e.g. {@code ...:2.0:User.department}).
      *
      * @param name the name
-     * @return the path
+     * @return the name
      * @throws IllegalArgumentException if the name is invalid
      */
-    public static ScimPath parse(String name) {
+    public static FlatName parse(String name) {
         return parse(name, s -> false);
     }
 
@@ -101,10 +108,10 @@ public final class ScimPath {
      * @param name        the name
      * @param knownSchema tells whether a URI is a known schema; used to resolve the ambiguity of
      *                    the {@code .} separator (e.g. {@code ...:User.manager.value})
-     * @return the path
+     * @return the name
      * @throws IllegalArgumentException if the name is invalid
      */
-    public static ScimPath parse(String name, Predicate<String> knownSchema) {
+    public static FlatName parse(@Nullable String name, Predicate<String> knownSchema) {
         if (name == null || name.isBlank()) {
             throw invalid(name);
         }
@@ -149,34 +156,34 @@ public final class ScimPath {
         if (!m.matches()) {
             throw invalid(name);
         }
-        return new ScimPath(schema, m.group(1), m.group(2), m.group(3), hint);
+        return new FlatName(schema, m.group(1), m.group(2), m.group(3), hint);
     }
 
     /**
-     * Creates a path from its parts.
+     * Creates a name from its parts.
      *
      * @param schema       the schema URI, or {@code null}
      * @param attribute    the attribute
      * @param type         the {@code type} value selecting an element of a multi-valued attribute, or {@code null}
      * @param subAttribute the sub-attribute, or {@code null}
-     * @return the path
+     * @return the name
      * @throws IllegalArgumentException if a part is invalid
      */
-    public static ScimPath of(@Nullable String schema, String attribute, @Nullable String type,
+    public static FlatName of(@Nullable String schema, String attribute, @Nullable String type,
                               @Nullable String subAttribute) {
         if ((schema != null && !validSchemaUri(schema)) || attribute == null
                 || !ATTRIBUTE.matcher(attribute).matches()
                 || (type != null && !TYPE.matcher(type).matches())
                 || (subAttribute != null && !SUB_ATTRIBUTE.matcher(subAttribute).matches())) {
-            throw new IllegalArgumentException("invalid SCIM attribute path: schema=" + schema + ", attribute="
+            throw new IllegalArgumentException("invalid flat attribute name: schema=" + schema + ", attribute="
                     + attribute + ", type=" + type + ", subAttribute=" + subAttribute);
         }
-        return new ScimPath(schema, attribute, type, subAttribute, null);
+        return new FlatName(schema, attribute, type, subAttribute, null);
     }
 
     /**
      * Tells whether a string is a valid schema URI: an absolute URI without characters that
-     * could break out of a filter or PATCH path.
+     * could break out of a filter or path.
      *
      * @param uri the candidate
      * @return {@code true} if valid
@@ -192,16 +199,26 @@ public final class ScimPath {
         }
     }
 
-    private static IllegalArgumentException invalid(@Nullable String name) {
-        return new IllegalArgumentException("invalid SCIM attribute name: '" + name + "'");
+    /**
+     * Tells whether a type value can be used in a typed name ({@code attr@type}).
+     *
+     * @param type the candidate
+     * @return {@code true} if valid
+     */
+    public static boolean validType(@Nullable String type) {
+        return type != null && TYPE.matcher(type).matches();
     }
 
-    /** {@return the schema URI, or {@code null} for attributes of the core schema} */
+    private static IllegalArgumentException invalid(@Nullable String name) {
+        return new IllegalArgumentException("invalid flat attribute name: '" + name + "'");
+    }
+
+    /** {@return the schema URI, or {@code null} for unqualified names} */
     public @Nullable String schema() {
         return schema;
     }
 
-    /** {@return the (top-level) attribute name} */
+    /** {@return the (top-level) attribute name, without schema URI} */
     public String attribute() {
         return attribute;
     }
@@ -233,20 +250,21 @@ public final class ScimPath {
      * @return the sub-attribute, or {@code null}
      */
     public @Nullable String valueSubAttribute() {
-        return subAttribute != null ? subAttribute : (type != null ? "value" : null);
+        return subAttribute != null ? subAttribute : (type != null ? VALUE_SUB_ATTRIBUTE : null);
     }
 
     /**
      * Returns a copy with another schema URI.
      *
-     * @param uri the schema URI, or {@code null} for the core schema
+     * @param uri the schema URI, or {@code null} for an unqualified name
      * @return the copy
+     * @throws IllegalArgumentException if the URI is invalid
      */
-    public ScimPath withSchema(@Nullable String uri) {
+    public FlatName withSchema(@Nullable String uri) {
         if (uri != null && !validSchemaUri(uri)) {
             throw invalid(uri);
         }
-        return new ScimPath(uri, attribute, type, subAttribute, hint);
+        return new FlatName(uri, attribute, type, subAttribute, hint);
     }
 
     /**
@@ -255,17 +273,17 @@ public final class ScimPath {
      * @param value the hint, or {@code null}
      * @return the copy
      */
-    public ScimPath withHint(@Nullable Hint value) {
-        return new ScimPath(schema, attribute, type, subAttribute, value);
+    public FlatName withHint(@Nullable Hint value) {
+        return new FlatName(schema, attribute, type, subAttribute, value);
     }
 
     /**
-     * Returns the path of the top-level attribute, e.g. {@code emails} for {@code emails@work}.
+     * Returns the name of the top-level attribute, e.g. {@code emails} for {@code emails@work}.
      *
-     * @return the parent path
+     * @return the parent name
      */
-    public ScimPath parent() {
-        return new ScimPath(schema, attribute, null, null, null);
+    public FlatName parent() {
+        return new FlatName(schema, attribute, null, null, null);
     }
 
     private String prefix() {
@@ -283,91 +301,33 @@ public final class ScimPath {
     }
 
     /**
-     * Returns the SCIM attribute path without element selection:
-     * {@code [schemaUri:]attr[.sub]}. For typed names, this is the path of the attribute.
+     * Returns the name of the structured attribute: {@code [schemaUri:]attr}, e.g. {@code emails}
+     * for {@code emails@work} and
+     * {@code urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department} for
+     * {@code urn:ietf:params:scim:schemas:extension:enterprise:2.0:User.department}.
      *
-     * @return the attribute path
+     * @return the attribute name
      */
-    public String attributePath() {
+    public String structuredAttribute() {
+        return prefix() + attribute;
+    }
+
+    /**
+     * Returns the structured path without element selection: {@code [schemaUri:]attr[.sub]}.
+     * For typed names, this is the structured attribute.
+     *
+     * @return the path in the notation of {@code AttributePath} and {@code attributesToGet}
+     */
+    public String structuredPath() {
         if (type != null) {
-            return prefix() + attribute;
+            return structuredAttribute();
         }
-        return prefix() + attribute + (subAttribute == null ? "" : "." + subAttribute);
-    }
-
-    /**
-     * Returns the entry for the {@code attributes} query parameter (RFC 7644, section
-     * 3.4.2.5), e.g. {@code emails} for {@code emails@work}.
-     *
-     * @return the parameter entry
-     */
-    public String attributesParameter() {
-        return attributePath();
-    }
-
-    /**
-     * Returns the PATCH path addressing the value (RFC 7644, section 3.5.2), e.g.
-     * {@code emails[type eq "work"].value} for {@code emails@work}.
-     *
-     * @return the PATCH path
-     */
-    public String patchPath() {
-        if (type == null) {
-            return attributePath();
-        }
-        return elementPath() + "." + valueSubAttribute();
-    }
-
-    /**
-     * Returns the PATCH path addressing the elements of the type, e.g.
-     * {@code emails[type eq "work"]}; for untyped names, the attribute path.
-     *
-     * @return the PATCH path
-     */
-    public String elementPath() {
-        if (type == null) {
-            return attributePath();
-        }
-        return prefix() + attribute + "[type eq " + ScimFilterTranslator.quote(type) + "]";
-    }
-
-    /**
-     * Returns the PATCH path addressing the elements with a given value, e.g.
-     * {@code emails[type eq "work" and value eq "a@example.com"]} or
-     * {@code members[value eq "42"]}.
-     *
-     * @param sub          the sub-attribute compared with the value
-     * @param literalValue the value as filter literal (quoted string, or boolean/number)
-     * @return the PATCH path
-     */
-    public String valuePath(String sub, String literalValue) {
-        String condition = sub + " eq " + literalValue;
-        if (type != null) {
-            condition = "type eq " + ScimFilterTranslator.quote(type) + " and " + condition;
-        }
-        return prefix() + attribute + "[" + condition + "]";
-    }
-
-    /**
-     * Renders a filter comparison (RFC 7644, section 3.4.2.2). Typed names become a
-     * {@code valuePath}, e.g. {@code emails[type eq "work" and value eq "x"]}.
-     *
-     * @param operator     the operator, e.g. {@code eq} or {@code pr}
-     * @param literalValue the value as filter literal, or {@code null} for {@code pr}
-     * @return the filter expression
-     */
-    public String filter(String operator, @Nullable String literalValue) {
-        String comparison = operator + (literalValue == null ? "" : " " + literalValue);
-        if (type == null) {
-            return attributePath() + " " + comparison;
-        }
-        return prefix() + attribute + "[type eq " + ScimFilterTranslator.quote(type) + " and "
-                + valueSubAttribute() + " " + comparison + "]";
+        return structuredAttribute() + (subAttribute == null ? "" : "." + subAttribute);
     }
 
     @Override
     public boolean equals(Object o) {
-        return o instanceof ScimPath p && key().equals(p.key());
+        return o instanceof FlatName p && key().equals(p.key());
     }
 
     @Override
@@ -387,5 +347,4 @@ public final class ScimPath {
             case STRING -> "{s}";
         });
     }
-
 }

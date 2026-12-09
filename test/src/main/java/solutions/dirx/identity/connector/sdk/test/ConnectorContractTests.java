@@ -32,6 +32,7 @@ import java.util.Locale;
 import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,11 +53,17 @@ import solutions.dirx.identity.connector.sdk.api.TestOp;
 import solutions.dirx.identity.connector.sdk.api.UpdateOp;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
+import solutions.dirx.identity.connector.sdk.api.model.ModificationApplier;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeType;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.ObjectClassInfo;
 import solutions.dirx.identity.connector.sdk.api.model.SearchFilter;
 import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
+import solutions.dirx.identity.connector.sdk.api.model.ValueConversion;
 
 /**
  * Contract tests every connector should pass. Extend this class in your test sources and
@@ -270,18 +277,23 @@ public abstract class ConnectorContractTests {
         replaceCreated(id, current);
         ConnectorObject object = kit.read(objectType(), current)
                 .orElseGet(() -> fail("Updated object " + current + " not found"));
-        List<String> actual = lower(object.attribute(mod.attributeName()).map(Attribute::strings).orElse(List.of()));
-        List<String> modValues = lower(mod.asAttribute().strings());
+        String name = mod.path().attribute();
+        String sub = mod.path().subAttribute();
+        List<Object> values = object.attribute(name).map(Attribute::values).orElse(List.of());
+        if (sub != null) {
+            values = values.stream()
+                    .flatMap(v -> v instanceof ComplexValue c ? c.attribute(sub).stream() : Stream.empty())
+                    .flatMap(a -> a.values().stream())
+                    .toList();
+        }
+        List<String> actual = lower(values.stream().map(ValueConversion::toText).toList());
+        List<String> modValues = lower(mod.values().stream().map(ValueConversion::toText).toList());
         switch (mod.operation()) {
-            case REPLACE -> assertEquals(modValues, actual, "values of " + mod.attributeName());
-            case ADD -> assertTrue(actual.containsAll(modValues), "added values missing from " + mod.attributeName());
-            case DELETE -> {
-                if (modValues.isEmpty()) {
-                    assertTrue(actual.isEmpty(), "expected " + mod.attributeName() + " to be removed");
-                } else {
-                    for (String removed : modValues) {
-                        assertFalse(actual.contains(removed), "deleted value still present in " + mod.attributeName());
-                    }
+            case REPLACE -> assertEquals(modValues, actual, "values of " + name);
+            case ADD -> assertTrue(actual.containsAll(modValues), "added values missing from " + name);
+            case REMOVE -> {
+                if (!mod.path().hasSelector()) {
+                    assertTrue(actual.isEmpty(), "expected " + name + " to be removed");
                 }
             }
         }
@@ -392,6 +404,206 @@ public abstract class ConnectorContractTests {
             assertFalse(hits.stream().anyMatch(o -> o.identifier().value().equalsIgnoreCase(other.value())),
                     "filter " + filter.toLdapString() + " unexpectedly matched " + other);
         }
+    }
+
+    /**
+     * Returns the schema fixture of the structured-attribute tests: {@code name} (single-valued
+     * complex with {@code givenName} and {@code familyName}), {@code emails} (multi-valued complex
+     * with {@code value}, {@code type} and boolean {@code primary}) and {@code roles}
+     * (multi-valued string). A connector runs these tests if its schema declares {@code name},
+     * {@code emails} and {@code roles} for {@link #objectType()} like this fixture, see
+     * {@link #supportsStructuredAttributes()}.
+     *
+     * @param objectType the object type
+     * @return the object class
+     */
+    public static ObjectClassInfo structuredSchema(String objectType) {
+        return ObjectClassInfo.of(objectType,
+                AttributeInfo.complex("name", AttributeInfo.of("givenName", AttributeType.STRING),
+                        AttributeInfo.of("familyName", AttributeType.STRING)),
+                AttributeInfo.complex("emails", AttributeInfo.of("value", AttributeType.STRING),
+                        AttributeInfo.of("type", AttributeType.STRING),
+                        AttributeInfo.of("primary", AttributeType.BOOLEAN)).asMultiValued(),
+                AttributeInfo.of("roles", AttributeType.STRING).asMultiValued());
+    }
+
+    /**
+     * Tells whether the structured-attribute tests run: by default, if the connector's schema
+     * declares the complex attributes {@code name} and {@code emails} and the multi-valued
+     * attribute {@code roles} of {@link #structuredSchema(String)} for {@link #objectType()}.
+     *
+     * @return {@code true} to run the tests
+     * @throws ConnectorException if the schema cannot be read
+     */
+    protected boolean supportsStructuredAttributes() throws ConnectorException {
+        if (!kit.supports(SchemaOp.class)) {
+            return false;
+        }
+        Optional<ObjectClassInfo> oc = kit.schema().objectClass(objectType());
+        return oc.isPresent()
+                && oc.get().attribute("name").map(AttributeInfo::isComplex).orElse(false)
+                && oc.get().attribute("emails").map(a -> a.isComplex() && a.multiValued()).orElse(false)
+                && oc.get().attribute("roles").map(AttributeInfo::multiValued).orElse(false);
+    }
+
+    /**
+     * Returns the structured attributes added to {@link #newObject(String)} by the
+     * structured-attribute tests. The tests expect exactly these values: two emails (one
+     * {@code work} with {@code primary=true}, one {@code home}), a name and two roles.
+     *
+     * @param suffix the unique suffix of the object
+     * @return the attributes
+     */
+    protected List<Attribute> structuredAttributes(String suffix) {
+        return List.of(
+                Attribute.of("name", ComplexValue.of("givenName", "Barbara", "familyName", "Jensen")),
+                new Attribute("emails", List.of(
+                        ComplexValue.of("value", "work-" + suffix + "@example.com", "type", "work", "primary", true),
+                        ComplexValue.of("value", "home-" + suffix + "@example.com", "type", "home"))),
+                new Attribute("roles", List.of("admin", "user")));
+    }
+
+    @Test
+    void structuredMultiValuedScalar() throws ConnectorException {
+        assertStructuredUpdate(Modification.add("roles", "auditor", "admin"));
+        assertStructuredUpdate(Modification.replace("roles", "auditor"));
+        assertStructuredUpdate(Modification.remove("roles"));
+        assertStructuredUpdate(Modification.replace("roles[value eq \"admin\"]", "owner"));
+        assertStructuredUpdate(Modification.removeValues("roles", "admin"));
+        assertStructuredUpdate(Modification.removeValues("roles", "nobody"));
+        assertStructuredFailure(ErrorCode.NO_SUCH_ATTRIBUTE, Modification.replace("roles[value eq \"nobody\"]", "x"));
+        assertStructuredFailure(ErrorCode.INVALID_REQUEST, Modification.add("roles[value eq \"admin\"]", "x"));
+    }
+
+    @Test
+    void structuredSingleValuedComplex() throws ConnectorException {
+        assertStructuredUpdate(Modification.add("name", ComplexValue.of("givenName", "Babs")));
+        assertStructuredUpdate(Modification.replace("name", ComplexValue.of("familyName", "Smith")));
+        assertStructuredUpdate(Modification.remove("name"));
+        assertStructuredUpdate(Modification.add("name.givenName", "Babs"));
+        assertStructuredUpdate(Modification.replace("name.familyName", "Smith"));
+        assertStructuredUpdate(Modification.remove("name.givenName"));
+    }
+
+    @Test
+    void structuredMultiValuedComplex() throws ConnectorException {
+        ComplexValue other = ComplexValue.of("value", "other@example.com", "type", "other");
+        assertStructuredUpdate(Modification.add("emails", other));
+        assertStructuredUpdate(Modification.replace("emails", other));
+        assertStructuredUpdate(Modification.remove("emails"));
+        assertStructuredFailure(ErrorCode.INVALID_REQUEST, Modification.replace("emails.value", "x@example.com"));
+        assertStructuredFailure(ErrorCode.INVALID_REQUEST, Modification.add("emails.value", "x@example.com"));
+        assertStructuredFailure(ErrorCode.INVALID_REQUEST, Modification.remove("emails.value"));
+    }
+
+    @Test
+    void structuredMultiValuedComplexWithSelector() throws ConnectorException {
+        assertStructuredUpdate(Modification.add("emails[type eq \"home\"]", ComplexValue.of("value", "new@example.com")));
+        assertStructuredUpdate(Modification.replace("emails[type eq \"home\"]",
+                ComplexValue.of("value", "new@example.com", "type", "home")));
+        assertStructuredUpdate(Modification.remove("emails[type eq \"home\"]"));
+        assertStructuredUpdate(Modification.remove("emails[type eq \"other\"]"));
+        assertStructuredUpdate(Modification.replace("emails[type eq \"home\"].value", "new@example.com"));
+        assertStructuredUpdate(Modification.add("emails[type eq \"home\"].value", "new@example.com"));
+        assertStructuredUpdate(Modification.remove("emails[type eq \"work\"].primary"));
+        assertStructuredUpdate(Modification.remove("emails[type eq \"other\"].value"));
+        assertStructuredFailure(ErrorCode.NO_SUCH_ATTRIBUTE, Modification.replace("emails[type eq \"other\"]",
+                ComplexValue.of("value", "x@example.com")));
+        assertStructuredFailure(ErrorCode.NO_SUCH_ATTRIBUTE, Modification.add("emails[type eq \"other\"]",
+                ComplexValue.of("value", "x@example.com")));
+        assertStructuredFailure(ErrorCode.NO_SUCH_ATTRIBUTE,
+                Modification.replace("emails[type eq \"other\"].value", "x@example.com"));
+        assertStructuredFailure(ErrorCode.NO_SUCH_ATTRIBUTE,
+                Modification.add("emails[type eq \"other\"].value", "x@example.com"));
+    }
+
+    @Test
+    void structuredPrimaryIsReset() throws ConnectorException {
+        assertStructuredUpdate(Modification.replace("emails[type eq \"home\"].primary", true));
+    }
+
+    @Test
+    void structuredFilterAndProjection() throws ConnectorException {
+        assumeStructured();
+        String suffix = suffix();
+        Identifier id = create(structuredObject(suffix));
+        SearchFilter element = new SearchFilter.ElementMatch("emails",
+                new SearchFilter.And(List.of(new SearchFilter.Equals("type", "work"),
+                        new SearchFilter.Equals("primary", Boolean.TRUE))));
+        assertTrue(kit.search(objectType(), element).stream().anyMatch(o -> o.identifier().equals(id)),
+                "element filter does not find " + id);
+        SearchFilter wrong = new SearchFilter.ElementMatch("emails",
+                new SearchFilter.And(List.of(new SearchFilter.Equals("type", "home"),
+                        new SearchFilter.Equals("primary", Boolean.TRUE))));
+        assertFalse(kit.search(objectType(), wrong).stream().anyMatch(o -> o.identifier().equals(id)),
+                "element filter matched across elements of " + id);
+        assertTrue(kit.search(objectType(), new SearchFilter.Equals("name.familyName", "Jensen")).stream()
+                .anyMatch(o -> o.identifier().equals(id)), "sub-attribute filter does not find " + id);
+        List<ConnectorObject> hits = new ArrayList<>();
+        ((SearchOp) kit.connector()).search(SearchRequest.read(objectType(), id)
+                .withAttributesToGet(java.util.Set.of("name.givenName")), o -> hits.add(o));
+        assertEquals(1, hits.size(), "read of " + id);
+        assertEquals(List.of(ComplexValue.of("givenName", "Barbara")),
+                hits.getFirst().attribute("name").map(Attribute::values).orElse(List.of()), "projection of name");
+        assertTrue(hits.getFirst().attribute("emails").isEmpty(), "projection returned emails");
+    }
+
+    private void assumeStructured() throws ConnectorException {
+        assumeCapabilities(CreateOp.class, UpdateOp.class, SearchOp.class);
+        assumeTrue(supportsStructuredAttributes(), "schema has no structured attributes");
+    }
+
+    private CreateRequest structuredObject(String suffix) {
+        CreateRequest base = newObject(suffix);
+        List<Attribute> attributes = new ArrayList<>(base.attributes());
+        attributes.addAll(structuredAttributes(suffix));
+        return new CreateRequest(base.objectType(), base.identifier(), attributes, base.options());
+    }
+
+    private void assertStructuredUpdate(Modification... modifications) throws ConnectorException {
+        assumeStructured();
+        Identifier id = create(structuredObject(suffix()));
+        ConnectorObject before = kit.read(objectType(), id).orElseGet(() -> fail("Created object " + id + " not found"));
+        ObjectClassInfo fixture = structuredSchema(objectType());
+        ConnectorObject expected = ModificationApplier.apply(before, List.of(modifications), fixture);
+        Identifier current = Optional.ofNullable(kit.update(objectType(), id, modifications).identifier()).orElse(id);
+        replaceCreated(id, current);
+        ConnectorObject after = kit.read(objectType(), current)
+                .orElseGet(() -> fail("Updated object " + current + " not found"));
+        for (AttributeInfo attr : fixture.attributes()) {
+            assertEquals(normalized(expected, attr), normalized(after, attr),
+                    () -> "values of " + attr.name() + " after " + List.of(modifications));
+        }
+    }
+
+    private void assertStructuredFailure(ErrorCode code, Modification modification) throws ConnectorException {
+        assumeStructured();
+        Identifier id = create(structuredObject(suffix()));
+        ConnectorObject before = kit.read(objectType(), id).orElseGet(() -> fail("Created object " + id + " not found"));
+        assertErrorCode(code, () -> kit.update(objectType(), id, modification));
+        ConnectorObject after = kit.read(objectType(), id).orElseGet(() -> fail("Object " + id + " not found"));
+        for (AttributeInfo attr : structuredSchema(objectType()).attributes()) {
+            assertEquals(normalized(before, attr), normalized(after, attr),
+                    () -> "failed " + modification + " changed " + attr.name());
+        }
+    }
+
+    private static List<String> normalized(ConnectorObject object, AttributeInfo attr) throws ConnectorException {
+        List<Object> values = object.attribute(attr.name()).map(Attribute::values).orElse(List.of());
+        List<String> result = new ArrayList<>();
+        for (Object v : ValueConversion.convertAll(attr.name(), values, attr)) {
+            result.add(v instanceof ComplexValue cv ? canonical(cv) : ValueConversion.toText(v));
+        }
+        return result.stream().sorted().toList();
+    }
+
+    private static String canonical(ComplexValue value) {
+        return value.attributes().stream()
+                .map(a -> a.name().toLowerCase(Locale.ROOT) + "=" + a.values().stream()
+                        .map(ValueConversion::toText).sorted().toList())
+                .sorted()
+                .toList()
+                .toString();
     }
 
     /**

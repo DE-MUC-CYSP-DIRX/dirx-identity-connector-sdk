@@ -104,13 +104,14 @@ class ModelTest {
 
     @Test
     void modificationFactories() {
-        Modification m = Modification.delete("member");
-        assertEquals(Modification.Operation.DELETE, m.operation());
+        Modification m = Modification.remove("member");
+        assertEquals(Modification.Operation.REMOVE, m.operation());
         assertTrue(m.values().isEmpty());
         assertTrue(Modification.replace("pw", SecretValue.of("x")).hasName("PW"));
-        assertTrue(Modification.add("a", (Object[]) null).values().isEmpty());
-        assertTrue(Modification.replace("a", (Object[]) null).values().isEmpty());
-        assertTrue(Modification.delete("a", (Object[]) null).values().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> Modification.add("a", (Object[]) null));
+        assertThrows(IllegalArgumentException.class, () -> Modification.replace("a"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new Modification(Modification.Operation.REMOVE, AttributePath.of("a"), List.of("x")));
 
         byte[] raw = {1, 2, 3};
         Modification m1 = Modification.add("cert", (Object) raw);
@@ -129,5 +130,50 @@ class ModelTest {
         Schema.AttributeInfo id = s.objectClass("USER").orElseThrow().attribute("ID").orElseThrow();
         assertFalse(id.creatable());
         assertFalse(s.objectClass("user").orElseThrow().attribute("password").orElseThrow().readable());
+    }
+
+    @Test
+    void complexValues() {
+        byte[] raw = {1, 2};
+        ComplexValue a = ComplexValue.of("Type", "work", "cert", raw);
+        raw[0] = 9;
+        ComplexValue b = ComplexValue.of("cert", new byte[] {1, 2}, "type", "work");
+        assertEquals(a, b);
+        assertEquals(a.hashCode(), b.hashCode());
+        assertEquals("work", a.first("TYPE").orElseThrow());
+        ((byte[]) a.first("cert").orElseThrow())[1] = 7;
+        assertEquals(b, a);
+        assertNotEquals(a, ComplexValue.of("type", "home"));
+        assertThrows(IllegalArgumentException.class, () -> ComplexValue.of("p", SecretValue.of("x")));
+        assertThrows(IllegalArgumentException.class, () -> ComplexValue.of("a", "1", "A", "2"));
+        assertTrue(new ComplexValue(List.of(Attribute.of("x"))).isEmpty());
+        assertTrue(ComplexValue.of("a", "1").without("A").isEmpty());
+        assertEquals(List.of("z"), ComplexValue.of("a", "1").with("a", List.of("z")).attribute("a").orElseThrow().values());
+        assertThrows(UnsupportedOperationException.class, () -> a.attributes().clear());
+    }
+
+    @Test
+    void modificationValueCountsAndRemoveValues() {
+        Modification add = Modification.add("emails[type eq \"work\"].value", "a@x");
+        assertEquals(AttributePath.parse("emails[type eq \"work\"].value"), add.path());
+        assertTrue(add.hasName("EMAILS"));
+        assertThrows(IllegalArgumentException.class, () -> Modification.removeValues("mail"));
+        assertThrows(IllegalArgumentException.class, () -> Modification.removeValues("cert", (Object) new byte[] {1}));
+        assertThrows(IllegalArgumentException.class, () -> Modification.removeValues("pw", SecretValue.of("x")));
+        assertThrows(IllegalArgumentException.class,
+                () -> Modification.removeValues("x", ComplexValue.of("a", ComplexValue.of("b", "c"))));
+        Modification r = Modification.removeValues("mail", "a");
+        assertEquals(Modification.Operation.REMOVE, r.operation());
+        assertEquals(Filters.eq("value", "a"), r.path().selector());
+    }
+
+    @Test
+    void structureCheckRejectsSubAttributeFilterLeaves() throws Exception {
+        var e = assertThrows(solutions.dirx.identity.connector.sdk.api.ConnectorException.class,
+                () -> StructureCheck.requireScalar(solutions.dirx.identity.connector.sdk.api.SearchRequest.of("User",
+                        Filters.or(Filters.eq("mail", "a"), Filters.not(Filters.eq("name.givenName", "x"))))));
+        assertEquals(solutions.dirx.identity.connector.sdk.api.ErrorCode.INVALID_REQUEST, e.getErrorCode());
+        StructureCheck.requireScalar(solutions.dirx.identity.connector.sdk.api.SearchRequest.of("User",
+                Filters.eq("urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department", "x")));
     }
 }

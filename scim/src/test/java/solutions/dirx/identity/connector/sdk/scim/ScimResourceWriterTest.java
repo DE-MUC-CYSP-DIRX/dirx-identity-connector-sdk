@@ -20,10 +20,13 @@ package solutions.dirx.identity.connector.sdk.scim;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,6 +39,7 @@ import solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
 import solutions.dirx.identity.connector.sdk.rest.Json;
@@ -43,7 +47,7 @@ import solutions.dirx.identity.connector.sdk.scim.ScimAttributeDefinition.Type;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-/** Write path: resources for create and PUT, PATCH requests, value conversion. */
+/** Write path: resources for create, PATCH, PUT and {@code replaceAttribute}, value conversion. */
 class ScimResourceWriterTest {
 
     private static final String CORE = ScimConnector.USER_SCHEMA;
@@ -70,20 +74,15 @@ class ScimResourceWriterTest {
     }
 
     private static ScimResourceWriter writer(ScimSchemaModel model, String objectType, boolean strict, boolean infer) {
-        return new ScimResourceWriter(model, objectType, n -> model.resolve(objectType, n), strict, infer,
-                p -> model.isMultiValued(objectType, p));
+        return new ScimResourceWriter(model, objectType, strict, infer);
     }
 
-    private static ScimResourceWriter writer() {
-        return writer(ScimSchemaModel.builtIn(), "User", false, false);
+    private static ObjectNode resource(Attribute... attributes) throws ConnectorException {
+        return writer(ScimSchemaModel.builtIn(), "User", false, false).toResource(List.of(attributes), List.of(CORE));
     }
 
-    private static ObjectNode resource(Attribute... attributes) {
-        return writer().toResource(List.of(attributes), List.of(CORE));
-    }
-
-    private static JsonNode patch(boolean removeAdd, Modification... modifications) {
-        return ScimPatch.build(List.of(modifications), writer(), removeAdd).path("Operations");
+    private static ComplexValue email(String type, String value) {
+        return ComplexValue.of("type", type, "value", value);
     }
 
     private ScimConnector connector(String... properties) throws ConnectorException {
@@ -100,7 +99,7 @@ class ScimResourceWriterTest {
     }
 
     private String createUser(Attribute... attributes) throws ConnectorException {
-        List<Attribute> all = new java.util.ArrayList<>(List.of(attributes));
+        List<Attribute> all = new ArrayList<>(List.of(attributes));
         all.add(Attribute.of("userName", "jdoe"));
         return connector.create(new CreateRequest("User", Identifier.of("jdoe"), all)).identifier().value();
     }
@@ -109,108 +108,104 @@ class ScimResourceWriterTest {
         connector.update(new UpdateRequest("User", Identifier.of(id), List.of(modifications)));
     }
 
+    private List<FakeScimServer.Recorded> writes() {
+        return server.requests.stream().filter(r -> !r.method().equals("GET")).toList();
+    }
+
     // ---- create -------------------------------------------------------------------------
 
     @Test
-    void mergesTypedValuesIntoOneElementPerType() {
+    void writesComplexValuesAsObjectsAndMultiValuedAttributesAsArrays() throws ConnectorException {
         ObjectNode resource = resource(
-                Attribute.of("emails@work", "w@example.com"),
-                Attribute.of("emails@home", "h@example.com"),
-                Attribute.of("emails@work.primary", "true"),
-                Attribute.of("addresses@work.locality", "Munich"),
-                Attribute.of("addresses@work.postalCode", "80331"));
-        assertEquals(json("[{'type':'work','value':'w@example.com','primary':true},"
-                + "{'type':'home','value':'h@example.com'}]"), resource.get("emails"));
-        assertEquals(json("[{'type':'work','locality':'Munich','postalCode':'80331'}]"), resource.get("addresses"));
-    }
-
-    @Test
-    void mergesSubAttributesByIndexIntoUntypedElements() {
-        ObjectNode resource = resource(
-                Attribute.of("emails.value", "a@example.com", "b@example.com"),
-                Attribute.of("emails.display", "A"),
-                Attribute.of("name.givenName", "John"),
-                Attribute.of("name.familyName", "Doe"));
-        assertEquals(json("[{'value':'a@example.com','display':'A'},{'value':'b@example.com'}]"),
+                Attribute.of("emails", email("work", "w@example.com"), email("home", "h@example.com")),
+                Attribute.of("name", ComplexValue.of("givenName", "John", "familyName", "Doe")),
+                Attribute.of("phoneNumbers", ComplexValue.of("value", "+49")),
+                Attribute.of("NICKNAME", "Jo"));
+        assertEquals(json("[{'type':'work','value':'w@example.com'},{'type':'home','value':'h@example.com'}]"),
                 resource.get("emails"));
         assertEquals(json("{'givenName':'John','familyName':'Doe'}"), resource.get("name"));
-    }
+        assertEquals(json("[{'value':'+49'}]"), resource.get("phoneNumbers"));
+        assertEquals("Jo", resource.get("nickName").asString());
 
-    @Test
-    void acceptsJsonObjectStringsAndPlainValuesForComplexAttributes() {
-        ObjectNode resource = resource(
-                Attribute.of("emails", "{\"value\":\"a@example.com\",\"type\":\"work\"}", "b@example.com"),
-                Attribute.of("emails@home", "h@example.com"));
-        assertEquals(json("[{'value':'a@example.com','type':'work'},{'value':'b@example.com'},"
-                + "{'type':'home','value':'h@example.com'}]"), resource.get("emails"));
         ObjectNode group = writer(ScimSchemaModel.builtIn(), "Group", false, false).toResource(
-                List.of(Attribute.of("displayName", "admins"), Attribute.of("members", "42")),
+                List.of(Attribute.of("displayName", "admins"), Attribute.of("members", ComplexValue.of("value", "42"))),
                 List.of(ScimConnector.GROUP_SCHEMA));
         assertEquals(json("[{'value':'42'}]"), group.get("members"));
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> resource(Attribute.of("name", "John Doe")));
-        assertFalse(e.getMessage().contains("John"), e.getMessage());
     }
 
     @Test
-    void writesExtensionAttributesIntoOneContainerAndListsTheSchema() {
+    void writesExtensionAttributesIntoOneContainerAndListsTheSchema() throws ConnectorException {
         ObjectNode resource = resource(
                 Attribute.of("userName", "jdoe"),
                 Attribute.of(ENTERPRISE + ":employeeNumber", "00042"),
-                Attribute.of(ENTERPRISE + "::department", "R&D"),
-                Attribute.of(ENTERPRISE + ".manager.value", "m1"));
+                Attribute.of(ENTERPRISE + ":department", "R&D"),
+                Attribute.of(ENTERPRISE + ":manager", ComplexValue.of("value", "m1")));
         assertEquals("schemas", resource.propertyNames().iterator().next());
         assertEquals(json("['" + CORE + "','" + ENTERPRISE + "']"), resource.get("schemas"));
         assertEquals(json("{'employeeNumber':'00042','department':'R&D','manager':{'value':'m1'}}"),
                 resource.get(ENTERPRISE));
-        assertFalse(resource.has("urn:ietf:params:scim:schemas:extension:enterprise:2"));
         assertEquals(json("['" + CORE + "']"), resource(Attribute.of("userName", "jdoe")).get("schemas"));
+        assertEquals(json("['" + CORE + "','urn:example:x']"),
+                resource(Attribute.of("schemas", "urn:example:x", CORE)).get("schemas"));
     }
 
     @Test
-    void convertsValuesByType() {
+    void convertsValuesByType() throws ConnectorException {
         ScimSchemaModel model = ScimSchemaModel.builtIn().toBuilder()
                 .attributeType(ENTERPRISE + ":costCenter", Type.INTEGER)
                 .attributeType("x-score", Type.DECIMAL)
+                .attributeType("x-since", Type.DATE_TIME)
                 .build();
         ObjectNode resource = writer(model, "User", false, false).toResource(List.of(
                 Attribute.of("active", "TRUE"),
                 Attribute.of(ENTERPRISE + ":costCenter", "4711"),
                 Attribute.of("x-score", "1.50"),
-                Attribute.of("x-level{n}", "3"),
-                Attribute.of("x-flag{b}", "false"),
-                Attribute.of(ENTERPRISE + ":employeeNumber{s}", "00042"),
+                Attribute.of("x-since", Instant.parse("2024-01-01T00:00:00Z")),
+                Attribute.of("x509Certificates", ComplexValue.of("value", new byte[] {1, 2})),
+                Attribute.of(ENTERPRISE + ":employeeNumber", "00042"),
                 Attribute.of("x-plain", "007")), List.of(CORE));
         assertTrue(resource.get("active").isBoolean() && resource.get("active").asBoolean());
-        assertEquals(json("4711"), resource.get(ENTERPRISE).get("costCenter"));
+        assertTrue(resource.get(ENTERPRISE).get("costCenter").isIntegralNumber());
+        assertEquals(4711, resource.get(ENTERPRISE).get("costCenter").asLong());
         assertEquals("1.50", resource.get("x-score").decimalValue().toPlainString());
-        assertTrue(resource.get("x-level").isNumber());
-        assertTrue(resource.get("x-flag").isBoolean());
+        assertEquals("2024-01-01T00:00:00Z", resource.get("x-since").asString());
+        assertEquals(json("[{'value':'AQI='}]"), resource.get("x509Certificates"));
         assertEquals("00042", resource.get(ENTERPRISE).get("employeeNumber").asString());
         assertEquals("007", resource.get("x-plain").asString());
     }
 
     @Test
-    void rejectsInvalidValuesWithoutEchoingThem() {
+    void rejectsValuesThatDoNotFitWithoutEchoingThem() {
         ScimSchemaModel model = ScimSchemaModel.builtIn().toBuilder()
                 .attributeType("x-count", Type.INTEGER).attributeType("x-since", Type.DATE_TIME).build();
         for (Attribute a : List.of(Attribute.of("active", "s3cr3t"), Attribute.of("x-count", "s3cr3t"),
-                Attribute.of("x-since", "s3cr3t"), Attribute.of("x509Certificates", "s3cr3t!"),
-                Attribute.of("emails@work", "s3cr3t", "other"))) {
-            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                Attribute.of("x-since", "s3cr3t"), Attribute.of("x509Certificates",
+                        ComplexValue.of("value", "s3cr3t!")))) {
+            ConnectorException e = assertThrows(ConnectorException.class,
                     () -> writer(model, "User", false, false).toResource(List.of(a), List.of()), a.name());
+            assertEquals(ErrorCode.SCHEMA_VIOLATION, e.getErrorCode(), a.name());
             assertFalse(e.getMessage().contains("s3cr3t"), e.getMessage());
-            assertTrue(e.getMessage().contains(a.name()),
-                    e.getMessage());
-            assertEquals(null, e.getCause());
+            assertTrue(e.getMessage().contains(a.name()), e.getMessage());
         }
     }
 
     @Test
-    void strictSchemaRejectsUnknownAttributesAndInferenceIsOptIn() {
+    void rejectsFlatNamesValueCountsAndDeepNesting() {
+        for (Attribute a : List.of(Attribute.of("emails.value", "a@example.com"),
+                Attribute.of("emails[type eq \"work\"]", "a@example.com"),
+                Attribute.of("displayName", "a", "b"),
+                Attribute.of("x-custom", ComplexValue.of("a", ComplexValue.of("x", "y"))))) {
+            ConnectorException e = assertThrows(ConnectorException.class, () -> resource(a), a.name());
+            assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode(), a.name());
+        }
+    }
+
+    @Test
+    void strictSchemaRejectsUnknownAttributesAndInferenceIsOptIn() throws ConnectorException {
         ScimSchemaModel model = ScimSchemaModel.builtIn();
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+        ConnectorException e = assertThrows(ConnectorException.class,
                 () -> writer(model, "User", true, false).toResource(List.of(Attribute.of("x-custom", "1")), List.of()));
+        assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
         assertTrue(e.getMessage().contains("x-custom"), e.getMessage());
         writer(model, "User", true, false).toResource(List.of(Attribute.of("userName", "jdoe")), List.of());
 
@@ -223,152 +218,184 @@ class ScimResourceWriterTest {
                 inferred.toString());
     }
 
-    // ---- PUT ----------------------------------------------------------------------------
-
-    @Test
-    void appliesModificationsForPut() {
-        ObjectNode resource = (ObjectNode) json("{'schemas':['" + CORE + "','" + ENTERPRISE + "'],'userName':'jdoe',"
-                + "'emails':[{'type':'work','value':'w@example.com','primary':true},{'type':'home','value':'h@example.com'}],"
-                + "'addresses':[{'type':'work','locality':'Munich','postalCode':'80331'}],"
-                + "'" + ENTERPRISE + "':{'employeeNumber':'1'}}");
-        writer().apply(resource, List.of(
-                Modification.replace("emails@work", "new@example.com"),
-                Modification.delete("emails@home"),
-                Modification.add("emails.value", "x@example.com"),
-                Modification.add("emails.value", "x@example.com"),
-                Modification.delete("addresses@work.locality"),
-                Modification.replace("active", "false"),
-                Modification.delete(ENTERPRISE + ":employeeNumber")), List.of(CORE));
-        assertEquals(json("[{'type':'work','value':'new@example.com','primary':true},{'value':'x@example.com'}]"),
-                resource.get("emails"));
-        assertEquals(json("[{'type':'work','postalCode':'80331'}]"), resource.get("addresses"));
-        assertFalse(resource.get("active").asBoolean(true));
-        assertFalse(resource.has(ENTERPRISE));
-        assertEquals(json("['" + CORE + "']"), resource.get("schemas"));
-
-        writer().apply(resource, List.of(
-                Modification.delete("emails.value", "x@example.com"),
-                Modification.delete("addresses@work.postalCode"),
-                Modification.replace(ENTERPRISE + ":department", "R&D")), List.of(CORE));
-        assertEquals(json("[{'type':'work','value':'new@example.com','primary':true}]"), resource.get("emails"));
-        assertFalse(resource.has("addresses"));
-        assertEquals(json("['" + CORE + "','" + ENTERPRISE + "']"), resource.get("schemas"));
-        assertEquals(json("{'department':'R&D'}"), resource.get(ENTERPRISE));
-    }
-
-    // ---- PATCH --------------------------------------------------------------------------
-
-    @Test
-    void patchesTypedValues() {
-        assertEquals(json("[{'op':'add','path':'emails','value':[{'type':'work','value':'w@example.com'}]}]"),
-                patch(false, Modification.add("emails@work", "w@example.com")));
-        assertEquals(json("[{'op':'replace','path':'emails[type eq \\\"work\\\"].value','value':'w@example.com'}]"),
-                patch(false, Modification.replace("emails@work", "w@example.com")));
-        assertEquals(json("[{'op':'remove','path':'emails[type eq \\\"work\\\"]'},"
-                        + "{'op':'add','path':'emails','value':[{'type':'work','value':'w@example.com'}]}]"),
-                patch(true, Modification.replace("emails@work", "w@example.com")));
-        assertEquals(json("[{'op':'remove','path':'emails[type eq \\\"work\\\"]'},"
-                        + "{'op':'remove','path':'addresses[type eq \\\"home\\\"].locality'}]"),
-                patch(true, Modification.replace("emails@work"), Modification.delete("addresses@home.locality")));
-        assertEquals(json("[{'op':'remove','path':'emails[type eq \\\"work\\\" and value eq \\\"a\\\"]'},"
-                        + "{'op':'remove','path':'emails[type eq \\\"work\\\" and value eq \\\"b\\\"]'},"
-                        + "{'op':'replace','path':'emails[type eq \\\"work\\\"].primary','value':true}]"),
-                patch(false, Modification.delete("emails@work", "a", "b"), Modification.replace("emails@work.primary", "true")));
-    }
-
-    @Test
-    void patchesElementsExtensionsAndPlainAttributes() {
-        assertEquals(json("[{'op':'add','path':'emails','value':[{'value':'a'},{'value':'b'}]},"
-                        + "{'op':'remove','path':'emails[value eq \\\"c\\\"]'},"
-                        + "{'op':'remove','path':'emails'},"
-                        + "{'op':'replace','path':'emails.display','value':'A'}]"),
-                patch(false, Modification.add("emails.value", "a", "b"), Modification.delete("emails.value", "c"),
-                        Modification.replace("emails.value"), Modification.replace("emails.display", "A")));
-        assertEquals(json("[{'op':'replace','path':'" + ENTERPRISE + ":employeeNumber','value':'00042'},"
-                        + "{'op':'replace','path':'" + ENTERPRISE + ":manager.value','value':'m1'},"
-                        + "{'op':'remove','path':'" + ENTERPRISE + ":department'}]"),
-                patch(false, Modification.replace(ENTERPRISE + ".employeeNumber", "00042"),
-                        Modification.replace(ENTERPRISE + ":manager.value", "m1"),
-                        Modification.delete(ENTERPRISE + "::department")));
-        assertEquals(json("[{'op':'replace','path':'active','value':false},"
-                        + "{'op':'add','path':'emails','value':[{'value':'a','type':'work'}]},"
-                        + "{'op':'remove','path':'emails[value eq \\\"a\\\"]'},"
-                        + "{'op':'replace','path':'name.givenName','value':'John'}]"),
-                patch(false, Modification.replace("active", "FALSE"),
-                        Modification.add("emails", "{\"value\":\"a\",\"type\":\"work\"}"),
-                        Modification.delete("emails", "{\"value\":\"a\",\"type\":\"work\"}"),
-                        Modification.replace("name.givenName", "John")));
-    }
-
-    // ---- end to end ---------------------------------------------------------------------
+    // ---- connector: create and native PATCH ---------------------------------------------
 
     @Test
     void createsAndPatchesThroughTheConnector() throws ConnectorException {
         connector();
-        String id = createUser(Attribute.of("emails@work", "w@example.com"), Attribute.of("active", "true"),
+        String id = createUser(Attribute.of("emails", email("work", "w@example.com")), Attribute.of("active", "true"),
                 Attribute.of(ENTERPRISE + ":employeeNumber", "00042"));
         ObjectNode user = server.users().get(id);
         assertEquals(json("['" + CORE + "','" + ENTERPRISE + "']"), user.get("schemas"));
         assertEquals(json("[{'type':'work','value':'w@example.com'}]"), user.get("emails"));
         assertTrue(user.get("active").isBoolean());
 
-        update(id, Modification.replace("emails@work", "new@example.com"), Modification.add("emails@home", "h@example.com"),
-                Modification.replace(ENTERPRISE + ":manager.value", "m1"), Modification.delete("active"));
+        update(id, Modification.replace("emails[type eq \"work\"].value", "new@example.com"),
+                Modification.add("emails", email("home", "h@example.com")),
+                Modification.replace(ENTERPRISE + ":manager.value", "m1"), Modification.remove("active"));
         user = server.users().get(id);
         assertEquals(json("[{'type':'work','value':'new@example.com'},{'type':'home','value':'h@example.com'}]"),
                 user.get("emails"));
         assertEquals(json("{'employeeNumber':'00042','manager':{'value':'m1'}}"), user.get(ENTERPRISE));
         assertFalse(user.has("active"));
+        assertEquals(1, writes().stream().filter(r -> r.method().equals("PATCH")).count());
 
-        update(id, Modification.delete("emails@home", "h@example.com"), Modification.delete(ENTERPRISE + ":employeeNumber"),
-                Modification.delete(ENTERPRISE + ":manager.value"));
+        update(id, Modification.remove("emails[type eq \"home\"]"), Modification.remove(ENTERPRISE + ":employeeNumber"),
+                Modification.remove(ENTERPRISE + ":manager"));
         user = server.users().get(id);
         assertEquals(json("[{'type':'work','value':'new@example.com'}]"), user.get("emails"));
         assertFalse(user.has(ENTERPRISE));
     }
 
     @Test
-    void typedReplaceStyleControlsMissingElements() throws ConnectorException {
+    void reportsNoTargetAsNoSuchAttribute() throws ConnectorException {
         connector();
         String id = createUser();
+
         ConnectorException e = assertThrows(ConnectorException.class,
-                () -> update(id, Modification.replace("emails@work", "w@example.com")));
-        assertTrue(e.getMessage().contains("noTarget") || e.getMessage().contains("no element"), e.getMessage());
-        connector.close();
-
-        connector(ScimConnector.PROP_TYPED_REPLACE, "removeAdd");
-        update(id, Modification.replace("emails@work", "w@example.com"));
-        update(id, Modification.replace("emails@work", "w2@example.com"));
-        assertEquals(json("[{'type':'work','value':'w2@example.com'}]"), server.users().get(id).get("emails"));
-
-        connector.close();
-        assertThrows(ConnectorException.class, () -> connector(ScimConnector.PROP_TYPED_REPLACE, "merge"));
+                () -> update(id, Modification.replace("emails[type eq \"work\"].value", "w@example.com")));
+        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, e.getErrorCode());
     }
 
     @Test
-    void updatesWithPut() throws ConnectorException {
+    void rejectsInvalidRequestsBeforeSending() throws ConnectorException {
+        connector(ScimConnector.PROP_STRICT_SCHEMA, "true");
+        int before = server.requests.size();
+        ConnectorException e = assertThrows(ConnectorException.class, () -> createUser(Attribute.of("active", "s3cr3t")));
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, e.getErrorCode());
+        assertFalse(e.getMessage().contains("s3cr3t"), e.getMessage());
+        e = assertThrows(ConnectorException.class, () -> update("x", Modification.replace("x-unknown", "1")));
+        assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
+        e = assertThrows(ConnectorException.class, () -> update("x", Modification.replace("displayName", "a", "b")));
+        assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
+        assertEquals(before, server.requests.size());
+    }
+
+    // ---- connector: replaceAttribute ----------------------------------------------------
+
+    @Test
+    void replaceAttributeReadsAppliesAndReplacesWholeAttributes() throws ConnectorException {
+        server.valuePathPatch(false);
+        connector(ScimConnector.PROP_VALUE_PATH_PATCH, "replaceAttribute");
+        String id = createUser(Attribute.of("emails", email("work", "w@example.com"), email("home", "h@example.com")),
+                Attribute.of("title", "Dev"));
+        server.requests.clear();
+
+        update(id, Modification.replace("emails[type eq \"work\"].value", "n@example.com"),
+                Modification.remove("emails[type eq \"home\"]"), Modification.replace("displayName", "John"),
+                Modification.remove("title"));
+
+        assertEquals(json("[{'type':'work','value':'n@example.com'}]"), server.users().get(id).get("emails"));
+        assertEquals("John", server.users().get(id).path("displayName").asString());
+        assertFalse(server.users().get(id).has("title"));
+        assertEquals(List.of("GET", "PATCH"), server.requests.stream().map(FakeScimServer.Recorded::method).toList());
+        String uri = java.net.URLDecoder.decode(server.requests.getFirst().uri(), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(uri.contains("attributes=emails,displayName,title"), uri);
+        JsonNode ops = json(server.requests.getLast().body()).path("Operations");
+        assertEquals(json("[{'op':'replace','path':'emails','value':[{'type':'work','value':'n@example.com'}]},"
+                + "{'op':'replace','path':'displayName','value':'John'},{'op':'remove','path':'title'}]"), ops);
+        assertNull(server.requests.getLast().ifMatch());
+
+        server.requests.clear();
+        update(id, Modification.replace("displayName", "Jo"));
+        assertEquals(List.of("PATCH"), server.requests.stream().map(FakeScimServer.Recorded::method).toList());
+    }
+
+    @Test
+    void replaceAttributeRemovesASingleValuedComplexAttributeWhoseSubAttributesWereDropped()
+            throws ConnectorException {
+        server.valuePathPatch(false);
+        connector(ScimConnector.PROP_VALUE_PATH_PATCH, "replaceAttribute");
+        String id = createUser(Attribute.of("emails", email("work", "w@example.com")),
+                Attribute.of("name", ComplexValue.of("givenName", "John", "middleName", "M")));
+        server.requests.clear();
+
+        update(id, Modification.replace("emails[type eq \"work\"].value", "n@example.com"),
+                Modification.remove("name.middleName"));
+
+        JsonNode ops = json(server.requests.getLast().body()).path("Operations");
+        assertEquals(json("[{'op':'replace','path':'emails','value':[{'type':'work','value':'n@example.com'}]},"
+                + "{'op':'remove','path':'name'},{'op':'replace','path':'name','value':{'givenName':'John'}}]"), ops);
+        assertEquals(json("{'givenName':'John'}"), server.users().get(id).get("name"));
+    }
+
+    @Test
+    void createRejectsAnInvalidAttributeName() throws ConnectorException {
+        connector();
+        ConnectorException e = assertThrows(ConnectorException.class, () -> createUser(
+                Attribute.of("emails@work", "w@example.com")));
+        assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
+    }
+
+    @Test
+    void replaceAttributeSendsNothingWhenAModificationFails() throws ConnectorException {
+        connector(ScimConnector.PROP_VALUE_PATH_PATCH, "replaceAttribute");
+        String id = createUser(Attribute.of("emails", email("work", "w@example.com")));
+        server.requests.clear();
+        ConnectorException e = assertThrows(ConnectorException.class,
+                () -> update(id, Modification.replace("emails[type eq \"home\"].value", "h@example.com")));
+        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, e.getErrorCode());
+        assertEquals(List.of(), writes());
+
+        update(id, Modification.remove("emails[type eq \"home\"]"));
+        assertEquals(List.of(), writes());
+    }
+
+    @Test
+    void replaceAttributeUsesIfMatchAndFailsOnAConcurrentWrite() throws ConnectorException {
+        server.etags(true);
+        connector(ScimConnector.PROP_VALUE_PATH_PATCH, "replaceAttribute");
+        String id = createUser(Attribute.of("emails", email("work", "w@example.com")));
+        server.requests.clear();
+
+        update(id, Modification.replace("emails[type eq \"work\"].value", "n@example.com"));
+        String etag = server.requests.getLast().ifMatch();
+        assertTrue(etag != null && !etag.isEmpty(), String.valueOf(etag));
+
+        server.beforeNextWrite(() -> server.touch(id));
+        assertThrows(ConnectorException.class,
+                () -> update(id, Modification.replace("emails[type eq \"work\"].value", "x@example.com")));
+        assertEquals(json("[{'type':'work','value':'n@example.com'}]"), server.users().get(id).get("emails"));
+    }
+
+    // ---- connector: PUT -----------------------------------------------------------------
+
+    @Test
+    void updatesWithPutAndIfMatch() throws ConnectorException {
+        server.etags(true);
         connector(ScimConnector.PROP_UPDATE_METHOD, "put");
-        String id = createUser(Attribute.of("emails@work", "w@example.com"), Attribute.of("emails@home", "h@example.com"),
-                Attribute.of(ENTERPRISE + ":employeeNumber", "1"));
-        update(id, Modification.replace("emails@home", "h2@example.com"), Modification.delete(ENTERPRISE + ":employeeNumber"),
-                Modification.replace("active", "true"));
+        String id = createUser(Attribute.of("emails", email("work", "w@example.com"), email("home", "h@example.com")),
+                Attribute.of(ENTERPRISE + ":employeeNumber", "1"), Attribute.of("x-custom", "keep"));
+        server.requests.clear();
+
+        update(id, Modification.replace("emails[type eq \"home\"].value", "h2@example.com"),
+                Modification.remove(ENTERPRISE + ":employeeNumber"), Modification.replace("active", "true"));
+
         ObjectNode user = server.users().get(id);
         assertEquals(json("[{'type':'work','value':'w@example.com'},{'type':'home','value':'h2@example.com'}]"),
                 user.get("emails"));
         assertFalse(user.has(ENTERPRISE));
         assertEquals(json("['" + CORE + "']"), user.get("schemas"));
         assertTrue(user.get("active").asBoolean());
+        assertEquals("keep", user.get("x-custom").asString());
+        assertEquals(List.of("GET", "PUT"), server.requests.stream().map(FakeScimServer.Recorded::method).toList());
+        assertTrue(server.requests.getLast().ifMatch() != null);
+
+        server.beforeNextWrite(() -> server.touch(id));
+        assertThrows(ConnectorException.class, () -> update(id, Modification.replace("displayName", "x")));
+        assertFalse(server.users().get(id).has("displayName"));
     }
 
+    // ---- configuration ------------------------------------------------------------------
+
     @Test
-    void rejectsInvalidValuesAsInvalidRequestBeforeSending() throws ConnectorException {
-        connector(ScimConnector.PROP_STRICT_SCHEMA, "true");
-        int before = server.requests.size();
-        ConnectorException e = assertThrows(ConnectorException.class, () -> createUser(Attribute.of("active", "s3cr3t")));
-        assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
-        assertFalse(e.getMessage().contains("s3cr3t"), e.getMessage());
-        e = assertThrows(ConnectorException.class, () -> update("x", Modification.replace("x-unknown", "1")));
-        assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
-        assertEquals(before, server.requests.size());
+    void rejectsRemovedAndInvalidProperties() {
+        for (String[] property : List.of(new String[] {"scim.attributeAliases", "mail=emails"},
+                new String[] {"scim.typedReplace", "removeAdd"},
+                new String[] {ScimConnector.PROP_VALUE_PATH_PATCH, "removeAdd"})) {
+            ConnectorException e = assertThrows(ConnectorException.class, () -> connector(property));
+            assertEquals(ErrorCode.CONFIGURATION, e.getErrorCode(), property[0]);
+            connector = null;
+        }
     }
 }

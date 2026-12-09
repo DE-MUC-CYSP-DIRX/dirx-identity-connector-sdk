@@ -20,12 +20,12 @@ package solutions.dirx.identity.connector.sdk.scim;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import solutions.dirx.identity.connector.sdk.api.model.AttributePath;
 import solutions.dirx.identity.connector.sdk.api.model.Schema;
 import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
 import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeType;
@@ -43,8 +43,8 @@ class ScimSchemaModelTest {
         return Json.mapper().readTree(text.replace('\'', '"'));
     }
 
-    private static ScimPath path(ScimSchemaModel model, String objectType, String name) {
-        return model.resolve(objectType, name);
+    private static AttributePath path(ScimSchemaModel model, String objectType, String name) {
+        return model.resolve(objectType, AttributePath.parse(name));
     }
 
     @Test
@@ -57,29 +57,30 @@ class ScimSchemaModelTest {
         assertEquals(List.of(ScimConnector.GROUP_SCHEMA), model.schemas("Group"));
         for (String name : ScimConnector.DEFAULT_MULTI_VALUED) {
             String objectType = name.equals("members") ? "Group" : "User";
-            assertTrue(model.isMultiValued(objectType, path(model, objectType, name)), name);
+            assertTrue(model.isMultiValued(objectType, path(model, objectType, name).attribute()), name);
         }
         assertEquals(Type.BOOLEAN, model.type("User", path(model, "User", "active")));
-        assertEquals(Type.BOOLEAN, model.type("User", path(model, "User", "emails@work.primary")));
-        assertEquals(Type.STRING, model.type("User", path(model, "User", "emails@work")));
+        assertEquals(Type.BOOLEAN, model.type("User", path(model, "User", "emails[type eq \"work\"].primary")));
+        assertEquals(Type.COMPLEX, model.type("User", path(model, "User", "emails")));
         assertEquals(Type.BINARY, model.type("User", path(model, "User", "x509Certificates.value")));
         assertTrue(model.isKnownSchema(ENTERPRISE));
-        assertEquals(Mutability.WRITE_ONLY,
-                model.definition("User", path(model, "User", "password")).orElseThrow().mutability());
+        assertEquals(Mutability.WRITE_ONLY, model.definition("User", "password").orElseThrow().mutability());
     }
 
     @Test
     void resolvesNamesPerObjectType() {
         ScimSchemaModel model = ScimSchemaModel.builtIn();
-        ScimPath core = path(model, "User", ScimConnector.USER_SCHEMA + ":name.givenName");
-        assertNull(core.schema());
-        assertEquals("name.givenName", core.canonicalName());
-        ScimPath extension = path(model, "User", ENTERPRISE + ".manager.value");
-        assertEquals(ENTERPRISE + ":manager.value", extension.canonicalName());
+        AttributePath core = path(model, "User", ScimConnector.USER_SCHEMA + ":name.givenName");
+        assertEquals(AttributePath.of("name", "givenName"), core);
+        assertEquals(new AttributePath("emails", AttributePath.parse("emails[type eq \"work\"]").selector(), "value"),
+                path(model, "User", "EMAILS[type eq \"work\"].VALUE"));
+        AttributePath extension = path(model, "User", ENTERPRISE.toLowerCase(java.util.Locale.ROOT) + ":MANAGER.value");
+        assertEquals(ENTERPRISE + ":manager", extension.attribute());
         assertEquals("value", model.valueDefinition("User", extension).orElseThrow().name());
-        assertTrue(model.definition("User", path(model, "User", "members")).isEmpty(),
+        assertEquals(AttributePath.of("custom"), path(model, "User", "custom"));
+        assertTrue(model.definition("User", "members").isEmpty(),
                 "unqualified names refer to the core schema of the resource type");
-        assertTrue(model.definition("Device", path(model, "Device", "members")).isPresent(),
+        assertTrue(model.definition("Device", "members").isPresent(),
                 "object types without resource type use all core schemas");
     }
 
@@ -91,7 +92,7 @@ class ScimSchemaModelTest {
                 .build();
         assertEquals("/Users", model.endpoint("Account"));
         assertEquals(List.of(ScimConnector.USER_SCHEMA), model.schemas("Account"));
-        assertTrue(model.isMultiValued("Account", path(model, "Account", "emails")));
+        assertTrue(model.isMultiValued("Account", "emails"));
         assertEquals("Roles", model.endpoint("Role"));
         assertEquals(List.of(), model.schemas("Role"));
         assertEquals("Printer", model.endpoint("Printer"));
@@ -119,43 +120,46 @@ class ScimSchemaModelTest {
                 """)).build();
         assertEquals(Type.STRING, model.type("User", path(model, "User", "active")));
         assertEquals(Type.INTEGER, model.type("User", path(model, "User", "badgeNumber")));
-        assertTrue(model.isMultiValued("User", path(model, "User", "emails")), "other attributes are kept");
+        assertTrue(model.isMultiValued("User", "emails"), "other attributes are kept");
         assertEquals("Devices", model.endpoint("Device"));
         assertEquals(List.of(ACME, "urn:acme:scim:schemas:2.0:Tracking"), model.schemas("Device"));
-        assertEquals(Type.INTEGER, model.type("Device", path(model, "Device", "ports@usb")));
+        assertEquals(Type.INTEGER, model.type("Device", path(model, "Device", "ports[type eq \"usb\"].value")));
         assertEquals(Type.DATE_TIME,
                 model.type("Device", path(model, "Device", "urn:acme:scim:schemas:2.0:Tracking:lastSeen")));
 
         Schema.ObjectClassInfo device = model.toSchema().objectClass("Device").orElseThrow();
         AttributeInfo serial = device.attribute("serial").orElseThrow();
         assertTrue(serial.required() && serial.creatable() && !serial.updatable());
-        assertEquals(AttributeType.LONG, device.attribute("ports@usb").orElseThrow().type());
-        assertTrue(device.attribute("ports@lan").isPresent());
+        AttributeInfo ports = device.attribute("ports").orElseThrow();
+        assertEquals(AttributeType.COMPLEX, ports.type());
+        assertTrue(ports.multiValued());
+        assertEquals(AttributeType.LONG, ports.subAttribute("value").orElseThrow().type());
+        assertEquals(List.of("usb", "lan"), ports.subAttribute("type").orElseThrow().canonicalValues());
         AttributeInfo lastSeen = device.attribute("urn:acme:scim:schemas:2.0:Tracking:lastSeen").orElseThrow();
         assertFalse(lastSeen.creatable() || lastSeen.updatable());
     }
 
     @Test
-    void appliesPropertyAdjustmentsAndHints() {
+    void appliesPropertyAdjustments() {
         ScimSchemaModel model = ScimSchemaModel.builtIn().toBuilder()
                 .multiValued("proxyAddresses")
-                .attributeType(ENTERPRISE + "::employeeNumber", Type.INTEGER)
+                .attributeType(ENTERPRISE + ":employeeNumber", Type.INTEGER)
                 .attributeType(ScimConnector.USER_SCHEMA + ":nickName", Type.BOOLEAN)
                 .build();
-        assertTrue(model.isMultiValued("User", path(model, "User", "proxyAddresses")));
-        assertTrue(model.isMultiValued("User", path(model, "User", "emails")), "adjustments are additive");
-        assertFalse(model.isMultiValued("User", path(model, "User", "emails@work")));
-        ScimPath employeeNumber = path(model, "User", ENTERPRISE + ":employeeNumber");
+        assertTrue(model.isMultiValued("User", "proxyAddresses"));
+        assertTrue(model.isMultiValued("User", "emails"), "adjustments are additive");
+        assertFalse(model.isMultiValued("User", "nickName"));
+        AttributePath employeeNumber = path(model, "User", ENTERPRISE + ":employeeNumber");
         assertEquals(Type.INTEGER, model.type("User", employeeNumber));
         assertTrue(model.isNonString("User", employeeNumber));
+        assertEquals(AttributeType.LONG, model.attributeInfo("User", ENTERPRISE + ":employeeNumber").orElseThrow()
+                .type());
         assertEquals(Type.BOOLEAN, model.type("User", path(model, "User", "nickName")));
-        assertEquals(Type.STRING, model.type("User", path(model, "User", ENTERPRISE + ":employeeNumber{s}")));
-        assertFalse(model.isNonString("User", path(model, "User", ENTERPRISE + ":employeeNumber{s}")));
-        assertTrue(model.isNonString("User", path(model, "User", "custom{n}")));
         assertTrue(model.isNonString("User", path(model, "User", "active")));
         assertFalse(model.isNonString("User", path(model, "User", "userName")));
         assertFalse(model.isKnown("User", path(model, "User", "custom")));
         assertTrue(model.isKnown("User", path(model, "User", "proxyAddresses")));
+        assertTrue(model.attributeInfo("User", "proxyAddresses").orElseThrow().multiValued());
 
         ScimSchemaModel explicit = model.toBuilder().nonStringAttributes(List.of("level")).build();
         assertTrue(explicit.isNonString("User", path(explicit, "User", "level")));
@@ -164,37 +168,37 @@ class ScimSchemaModelTest {
     }
 
     @Test
-    void reportsSchemaUnderMappingNames() {
+    void reportsTheStructuredSchema() {
         Schema schema = ScimSchemaModel.builtIn().toSchema();
         Schema.ObjectClassInfo user = schema.objectClass("User").orElseThrow();
-        assertEquals(AttributeInfo.of("userName", AttributeType.STRING).asRequired(),
-                user.attribute("userName").orElseThrow());
+        AttributeInfo userName = user.attribute("userName").orElseThrow();
+        assertTrue(userName.required() && userName.type() == AttributeType.STRING && !userName.multiValued());
         assertEquals(AttributeType.BOOLEAN, user.attribute("active").orElseThrow().type());
-        assertTrue(user.attribute("name").isEmpty(), "singular complex attributes are reported by sub-attribute");
-        assertTrue(user.attribute("name.givenName").isPresent());
-        assertTrue(user.attribute("emails").orElseThrow().multiValued());
-        assertTrue(user.attribute("emails.value").orElseThrow().multiValued());
-        AttributeInfo work = user.attribute("emails@work").orElseThrow();
-        assertFalse(work.multiValued());
-        assertTrue(work.updatable());
-        assertTrue(user.attribute("addresses@home.locality").isPresent());
-        assertTrue(user.attribute("addresses@home.value").isEmpty());
-        assertTrue(user.attribute("emails@work.type").isEmpty());
+        AttributeInfo name = user.attribute("name").orElseThrow();
+        assertEquals(AttributeType.COMPLEX, name.type());
+        assertFalse(name.multiValued());
+        assertTrue(name.subAttribute("givenName").isPresent());
+        AttributeInfo emails = user.attribute("emails").orElseThrow();
+        assertTrue(emails.multiValued());
+        assertEquals(List.of("work", "home", "other"), emails.subAttribute("type").orElseThrow().canonicalValues());
+        assertEquals(AttributeType.BOOLEAN, emails.subAttribute("primary").orElseThrow().type());
+        assertTrue(user.attribute("emails.value").isEmpty(), "no flat names");
         AttributeInfo password = user.attribute("password").orElseThrow();
         assertEquals(AttributeType.SECRET, password.type());
         assertFalse(password.readable());
         assertTrue(password.updatable());
-        AttributeInfo groups = user.attribute("groups.value").orElseThrow();
+        AttributeInfo groups = user.attribute("groups").orElseThrow();
         assertFalse(groups.creatable() || groups.updatable());
         assertTrue(user.attribute(ENTERPRISE + ":department").isPresent());
-        assertTrue(user.attribute(ENTERPRISE + ":manager.value").isPresent());
-        assertFalse(user.attribute(ENTERPRISE + ":manager.displayName").orElseThrow().updatable());
+        AttributeInfo manager = user.attribute(ENTERPRISE + ":manager").orElseThrow();
+        assertFalse(manager.subAttribute("displayName").orElseThrow().updatable());
         assertTrue(user.attribute("externalId").isPresent());
-        assertFalse(user.attribute("meta.lastModified").orElseThrow().updatable());
-        assertEquals(AttributeType.BINARY, user.attribute("x509Certificates.value").orElseThrow().type());
+        assertFalse(user.attribute("meta").orElseThrow().updatable());
+        assertEquals(AttributeType.BINARY, user.attribute("x509Certificates").orElseThrow().subAttribute("value")
+                .orElseThrow().type());
 
-        AttributeInfo members = schema.objectClass("Group").orElseThrow().attribute("members.value").orElseThrow();
-        assertTrue(members.creatable() && !members.updatable() && members.multiValued());
+        AttributeInfo members = schema.objectClass("Group").orElseThrow().attribute("members").orElseThrow();
+        assertTrue(members.creatable() && members.updatable() && members.multiValued());
     }
 
     @Test

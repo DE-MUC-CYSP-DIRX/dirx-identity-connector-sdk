@@ -49,11 +49,16 @@ import solutions.dirx.identity.connector.sdk.api.UpdateRequest;
 import solutions.dirx.identity.connector.sdk.api.UpdateResult;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.AttributeProjection;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.FilterEvaluator;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
-import solutions.dirx.identity.connector.sdk.api.model.Modification;
+import solutions.dirx.identity.connector.sdk.api.model.ModificationApplier;
 import solutions.dirx.identity.connector.sdk.api.model.Schema;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.ObjectClassInfo;
+import solutions.dirx.identity.connector.sdk.api.model.ValueConversion;
 import solutions.dirx.identity.connector.sdk.api.model.SearchScope;
 import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
 
@@ -70,9 +75,16 @@ import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
  *   <li>The configuration property {@value #PROP_STORE} names a shared store. Instances
  *       with the same store name see the same objects, which simulates one target system
  *       accessed by several threads. Without it, each instance has a private store.</li>
- *   <li>Searches evaluate filters with {@link FilterEvaluator}, return objects sorted by
- *       identifier, and support paging with a numeric offset as cookie.</li>
- *   <li>{@link Schema} is empty: any object type and attribute is accepted.</li>
+ *   <li>Updates follow RFC 7644 section 3.5.2 through {@link ModificationApplier}; they support
+ *       {@link ComplexValue}s, sub-attribute paths and selectors.</li>
+ *   <li>Searches evaluate filters with {@link FilterEvaluator}, project the result with
+ *       {@link AttributeProjection}, return objects sorted by identifier, and support paging with
+ *       a numeric offset as cookie.</li>
+ *   <li>By default the {@link Schema} is empty and any object type and attribute is accepted.
+ *       With {@link #InMemoryConnector(Schema)}, the schema is reported, values of described
+ *       attributes are converted to their types with {@link ValueConversion}, and multiplicity,
+ *       mutability and {@code caseExact} apply. Attributes the schema does not describe are still
+ *       accepted.</li>
  * </ul>
  */
 @ConnectorInfo(name = "in-memory", version = "1.0", displayName = "In-memory connector",
@@ -84,10 +96,21 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
 
     private static final Map<String, Map<String, ConnectorObject>> SHARED = new ConcurrentHashMap<>();
 
+    private final Schema schema;
     private @Nullable Map<String, ConnectorObject> objects;
 
     /** Creates an uninitialized connector. Hosts instantiate connectors through this constructor. */
     public InMemoryConnector() {
+        this(Schema.of());
+    }
+
+    /**
+     * Creates an uninitialized connector that reports and applies a schema.
+     *
+     * @param schema the schema
+     */
+    public InMemoryConnector(Schema schema) {
+        this.schema = Objects.requireNonNull(schema, "schema");
     }
 
     /**
@@ -124,7 +147,7 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
 
     @Override
     public Schema schema() {
-        return Schema.of();
+        return schema;
     }
 
     @Override
@@ -132,9 +155,25 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
         Map<String, ConnectorObject> store = state();
         Identifier id = request.identifier() != null ? request.identifier()
                 : Identifier.of(UUID.randomUUID().toString());
-        ConnectorObject.Builder builder = ConnectorObject.builder(request.objectType(), id);
-        request.attributes().forEach(builder::attribute);
-        if (store.putIfAbsent(key(request.objectType(), id), builder.build()) != null) {
+        String key = key(request.objectType(), id);
+        ObjectClassInfo info = objectClass(request.objectType());
+        List<Attribute> attributes = new ArrayList<>();
+        for (Attribute a : request.attributes()) {
+            if (a.values().isEmpty()) {
+                continue;
+            }
+            Optional<AttributeInfo> attr = info == null ? Optional.empty() : info.attribute(a.name());
+            if (attr.isPresent()) {
+                if (!attr.get().multiValued() && a.values().size() > 1) {
+                    throw new ConnectorException(ErrorCode.INVALID_REQUEST, "attribute " + a.name()
+                            + " is single-valued");
+                }
+                attributes.add(new Attribute(a.name(), ValueConversion.convertAll(a.name(), a.values(), attr.get())));
+            } else {
+                attributes.add(a);
+            }
+        }
+        if (store.putIfAbsent(key, new ConnectorObject(request.objectType(), id, attributes)) != null) {
             throw new ConnectorException(ErrorCode.ALREADY_EXISTS, "Object already exists: " + id.value());
         }
         return CreateResult.of(id);
@@ -149,11 +188,8 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
             if (current == null) {
                 throw notFound(request.identifier());
             }
-            List<Attribute> attributes = new ArrayList<>(current.attributes());
-            for (Modification mod : request.modifications()) {
-                apply(attributes, mod);
-            }
-            store.put(key, new ConnectorObject(current.objectType(), current.identifier(), attributes));
+            store.put(key, ModificationApplier.apply(current, request.modifications(),
+                    objectClass(request.objectType())));
         }
         return UpdateResult.unchanged();
     }
@@ -171,15 +207,16 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
         if (request.objectType() == null) {
             throw new ConnectorException(ErrorCode.INVALID_REQUEST, "Object type is required");
         }
+        ObjectClassInfo info = objectClass(request.objectType());
         List<ConnectorObject> hits;
         if (request.scope() == SearchScope.OBJECT && request.base() != null) {
             ConnectorObject object = store.get(key(request.objectType(), request.base()));
-            hits = object != null && FilterEvaluator.matches(request.filter(), object)
+            hits = object != null && FilterEvaluator.matches(request.filter(), object, info)
                     ? List.of(object) : List.of();
         } else {
             hits = store.values().stream()
                     .filter(o -> o.objectType().equalsIgnoreCase(request.objectType()))
-                    .filter(o -> FilterEvaluator.matches(request.filter(), o))
+                    .filter(o -> FilterEvaluator.matches(request.filter(), o, info))
                     .sorted(Comparator.comparing(o -> o.identifier().value().toLowerCase(Locale.ROOT)))
                     .toList();
         }
@@ -188,7 +225,7 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
                 ? (int) Math.min(hits.size(), (long) offset + request.pageSize())
                 : hits.size();
         for (int i = offset; i < end; i++) {
-            if (!handler.handle(project(hits.get(i), request))) {
+            if (!handler.handle(AttributeProjection.project(hits.get(i), request.attributesToGet()))) {
                 return SearchResult.done();
             }
         }
@@ -239,70 +276,7 @@ public class InMemoryConnector implements Connector, CreateOp, UpdateOp, DeleteO
         }
     }
 
-    private static void apply(List<Attribute> attributes, Modification mod) throws ConnectorException {
-        int idx = indexOf(attributes, mod.attributeName());
-        List<Object> current = idx < 0 ? new ArrayList<>() : new ArrayList<>(attributes.get(idx).values());
-        switch (mod.operation()) {
-            case REPLACE -> current = new ArrayList<>(mod.values());
-            case ADD -> {
-                for (Object v : mod.values()) {
-                    if (indexOfValue(current, v) >= 0) {
-                        throw new ConnectorException(ErrorCode.ATTRIBUTE_OR_VALUE_EXISTS,
-                                "Value exists in " + mod.attributeName());
-                    }
-                    current.add(v);
-                }
-            }
-            case DELETE -> {
-                if (idx < 0) {
-                    throw new ConnectorException(ErrorCode.NO_SUCH_ATTRIBUTE,
-                            "No such attribute: " + mod.attributeName());
-                }
-                if (mod.values().isEmpty()) {
-                    current.clear();
-                } else {
-                    for (Object v : mod.values()) {
-                        int pos = indexOfValue(current, v);
-                        if (pos < 0) {
-                            throw new ConnectorException(ErrorCode.NO_SUCH_ATTRIBUTE,
-                                    "No such value in " + mod.attributeName());
-                        }
-                        current.remove(pos);
-                    }
-                }
-            }
-        }
-        if (idx >= 0) {
-            attributes.remove(idx);
-        }
-        if (!current.isEmpty()) {
-            attributes.add(new Attribute(mod.attributeName(), current));
-        }
-    }
-
-    private static int indexOfValue(List<Object> values, Object target) {
-        for (int i = 0; i < values.size(); i++) {
-            if (Objects.deepEquals(values.get(i), target)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static int indexOf(List<Attribute> attributes, String name) {
-        for (int i = 0; i < attributes.size(); i++) {
-            if (attributes.get(i).hasName(name)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static ConnectorObject project(ConnectorObject object, SearchRequest request) {
-        if (request.attributesToGet().isEmpty()) {
-            return object;
-        }
-        return new ConnectorObject(object.objectType(), object.identifier(),
-                object.attributes().stream().filter(a -> request.isRequested(a.name())).toList());
+    private @Nullable ObjectClassInfo objectClass(@Nullable String objectType) {
+        return objectType == null ? null : schema.objectClass(objectType).orElse(null);
     }
 }

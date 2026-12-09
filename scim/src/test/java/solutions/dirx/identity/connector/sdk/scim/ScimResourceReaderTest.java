@@ -18,38 +18,41 @@
 
 package solutions.dirx.identity.connector.sdk.scim;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.CreateRequest;
 import solutions.dirx.identity.connector.sdk.api.SearchRequest;
-import solutions.dirx.identity.connector.sdk.api.UpdateRequest;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.Filters;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
-import solutions.dirx.identity.connector.sdk.api.model.Modification;
+import solutions.dirx.identity.connector.sdk.api.model.SearchFilter;
 import solutions.dirx.identity.connector.sdk.rest.Json;
+import solutions.dirx.identity.connector.sdk.scim.ScimAttributeDefinition.Type;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ObjectNode;
 
-/** Read path: attribute names of resources, requested attributes and filters. */
+/** Read path: resources as structured attributes, requested attributes and filters. */
 class ScimResourceReaderTest {
 
     private static final String CORE = ScimConnector.USER_SCHEMA;
@@ -57,12 +60,9 @@ class ScimResourceReaderTest {
     private static final String USER = """
             {'schemas':['%s','%s'],'id':'1','userName':'jdoe','active':true,
              'name':{'givenName':'John','familyName':'Doe'},
-             'emails':[{'type':'work','value':'w@example.com','primary':true},{'type':'home','value':'h@example.com'},
-                       {'value':'x@example.com'},{'type':'bad type','value':'y@example.com'}],
-             'addresses':[{'type':'work','locality':'Munich','postalCode':'80331'}],
-             'groups':[{'value':'g1','display':'Admins','type':'direct'}],
+             'emails':[{'type':'work','value':'w@example.com','primary':true},{'value':'x@example.com'}],
              'x-tags':['a','b'],
-             '%s':{'employeeNumber':'00042','costCenter':4711,'manager':{'value':'m1','displayName':'Boss'}},
+             '%s':{'employeeNumber':'00042','manager':{'value':'m1','displayName':'Boss'}},
              'meta':{'resourceType':'User','lastModified':'2026-01-01T00:00:00Z'}}
             """.formatted(CORE, ENTERPRISE, ENTERPRISE);
 
@@ -86,13 +86,14 @@ class ScimResourceReaderTest {
         return Json.mapper().readTree(text.replace('\'', '"'));
     }
 
-    private static Map<String, List<Object>> read(JsonNode resource, String objectType, String... requested) {
-        ScimSchemaModel model = ScimSchemaModel.builtIn();
-        ScimResourceReader reader = new ScimResourceReader(model, objectType, n -> model.resolve(objectType, n),
-                List.of(requested));
+    private static Map<String, List<Object>> read(ScimSchemaModel model, JsonNode resource, String objectType) {
         Map<String, List<Object>> result = new LinkedHashMap<>();
-        reader.toAttributes(resource).forEach(a -> result.put(a.name(), a.values()));
+        new ScimResourceReader(model, objectType).toAttributes(resource).forEach(a -> result.put(a.name(), a.values()));
         return result;
+    }
+
+    private static Map<String, List<Object>> read(JsonNode resource, String objectType) {
+        return read(ScimSchemaModel.builtIn(), resource, objectType);
     }
 
     private ScimConnector connector(String... properties) throws ConnectorException {
@@ -100,177 +101,134 @@ class ScimResourceReaderTest {
                 .connection(ConnectionSettings.builder().url(server.baseUri().toString()).build())
                 .property("maxRetries", "0")
                 .property(ScimConnector.PROP_DISCOVERY, "off");
-        Map<String, List<String>> values = new LinkedHashMap<>();
         for (int i = 0; i < properties.length; i += 2) {
-            values.computeIfAbsent(properties[i], k -> new ArrayList<>()).add(properties[i + 1]);
+            config.property(properties[i], properties[i + 1]);
         }
-        values.forEach((name, v) -> config.property(name, v.toArray(String[]::new)));
         connector = new ScimConnector();
         connector.init(ConnectorContext.of("test", config.build()));
         return connector;
     }
 
+    private static SearchRequest withFilter(SearchRequest r, SearchFilter filter) {
+        return new SearchRequest(r.objectType(), r.base(), r.scope(), filter, r.attributesToGet(), r.pageSize(),
+                r.pageCookie(), r.options());
+    }
+
+    private static Set<String> names(ConnectorObject object) {
+        return object.attributes().stream().map(Attribute::name).collect(Collectors.toSet());
+    }
+
     @Test
-    void readsTypedUntypedReferenceAndExtensionNames() {
-        Map<String, List<Object>> attributes = read(json(USER), "User");
+    void readsComplexValuesAndExtensionAttributes() {
         Map<String, List<Object>> expected = new LinkedHashMap<>();
         expected.put("userName", List.of("jdoe"));
         expected.put("active", List.of(true));
-        expected.put("name.givenName", List.of("John"));
-        expected.put("name.familyName", List.of("Doe"));
-        expected.put("emails@work", List.of("w@example.com"));
-        expected.put("emails@work.primary", List.of(true));
-        expected.put("emails@home", List.of("h@example.com"));
-        expected.put("emails.value", List.of("x@example.com", "y@example.com"));
-        expected.put("emails.type", List.of("bad type"));
-        expected.put("addresses@work.locality", List.of("Munich"));
-        expected.put("addresses@work.postalCode", List.of("80331"));
-        expected.put("groups.value", List.of("g1"));
-        expected.put("groups.display", List.of("Admins"));
-        expected.put("groups.type", List.of("direct"));
+        expected.put("name", List.of(ComplexValue.of("givenName", "John", "familyName", "Doe")));
+        expected.put("emails", List.of(ComplexValue.of("type", "work", "value", "w@example.com", "primary", true),
+                ComplexValue.of("value", "x@example.com")));
         expected.put("x-tags", List.of("a", "b"));
         expected.put(ENTERPRISE + ":employeeNumber", List.of("00042"));
-        expected.put(ENTERPRISE + ":costCenter", List.of(4711));
-        expected.put(ENTERPRISE + ":manager.value", List.of("m1"));
-        expected.put(ENTERPRISE + ":manager.displayName", List.of("Boss"));
-        expected.put("meta.resourceType", List.of("User"));
-        expected.put("meta.lastModified", List.of("2026-01-01T00:00:00Z"));
-        assertEquals(expected, attributes);
+        expected.put(ENTERPRISE + ":manager", List.of(ComplexValue.of("value", "m1", "displayName", "Boss")));
+        expected.put("meta", List.of(ComplexValue.of("resourceType", "User",
+                "lastModified", Instant.parse("2026-01-01T00:00:00Z"))));
+        assertEquals(expected, read(json(USER), "User"));
 
         Map<String, List<Object>> group = read(json("{'id':'g','displayName':'Admins',"
                 + "'members':[{'value':'1','type':'User','display':'John'},{'value':'2','type':'Group'}]}"), "Group");
-        assertEquals(List.of("1", "2"), group.get("members.value"));
-        assertEquals(List.of("User", "Group"), group.get("members.type"));
-        assertEquals(Set.of("displayName", "members.value", "members.type", "members.display"), group.keySet());
+        assertEquals(List.of(ComplexValue.of("value", "1", "type", "User", "display", "John"),
+                ComplexValue.of("value", "2", "type", "Group")), group.get("members"));
     }
 
     @Test
-    void readsCoreSchemaContainersUnqualified() {
-        Map<String, List<Object>> attributes = read(json("{'id':'1','" + CORE + "':{'userName':'jdoe'}}"), "User");
-        assertEquals(Map.of("userName", List.of("jdoe")), attributes);
+    void readsCoreSchemaContainersUnqualifiedAndConvertsByType() {
+        assertEquals(Map.of("userName", List.of("jdoe")),
+                read(json("{'id':'1','" + CORE + "':{'userName':'jdoe'}}"), "User"));
+
+        ScimSchemaModel model = ScimSchemaModel.builtIn().toBuilder()
+                .attributeType("x-score", Type.DECIMAL).attributeType("x-since", Type.DATE_TIME).build();
+        Map<String, List<Object>> values = read(model, json("{'x-score':1.50,'x-since':'2024-01-01T00:00:00Z',"
+                + "'x509Certificates':[{'value':'AQI='}],'x-bad':'not a date'}"), "User");
+        assertTrue(values.get("x-score").getFirst() instanceof BigDecimal score && score.compareTo(new BigDecimal("1.5")) == 0,
+                values.toString());
+        assertEquals(Instant.parse("2024-01-01T00:00:00Z"), values.get("x-since").getFirst());
+        assertArrayEquals(new byte[] {1, 2}, (byte[]) ((ComplexValue) values.get("x509Certificates").getFirst())
+                .first("value").orElseThrow());
+        assertEquals(List.of("not a date"), values.get("x-bad"));
     }
 
     @Test
-    void returnsRequestedAttributesByCanonicalName() {
-        JsonNode user = json(USER);
-        assertEquals(Set.of("emails@work"), read(user, "User", "emails@work.value").keySet());
-        assertEquals(Set.of("name.givenName", "name.familyName"), read(user, "User", "NAME").keySet());
-        assertEquals(Set.of(ENTERPRISE + ":employeeNumber"),
-                read(user, "User", ENTERPRISE + ".employeeNumber").keySet());
-        assertEquals(Set.of(ENTERPRISE + ":manager.value", ENTERPRISE + ":manager.displayName"),
-                read(user, "User", ENTERPRISE + "::manager").keySet());
-        assertEquals(Set.of(), read(user, "User", "not a name").keySet());
-
-        Map<String, List<Object>> whole = read(user, "User", "emails");
-        assertEquals(4, whole.get("emails").size());
-        assertEquals(json("{'type':'work','value':'w@example.com','primary':true}"),
-                json((String) whole.get("emails").getFirst()));
-        assertTrue(whole.containsKey("emails@work") && whole.containsKey("emails.value"));
-        assertTrue(!read(user, "User").containsKey("emails"));
-    }
-
-    @Test
-    void readsWhatTheWriterWrites() {
+    void readsWhatTheWriterWrites() throws ConnectorException {
         ScimSchemaModel model = ScimSchemaModel.builtIn();
         List<Attribute> written = List.of(
                 Attribute.of("userName", "jdoe"),
-                Attribute.of("active", true),
-                Attribute.of("name.givenName", "John"),
-                Attribute.of("emails@work", "w@example.com"),
-                Attribute.of("emails@work.primary", true),
-                Attribute.of("emails@home", "h@example.com"),
-                Attribute.of("emails.value", "a@example.com", "b@example.com"),
-                Attribute.of("addresses@work.locality", "Munich"),
+                Attribute.of("active", "true"),
+                Attribute.of("name", ComplexValue.of("givenName", "John")),
+                Attribute.of("emails", ComplexValue.of("type", "work", "value", "w@example.com", "primary", "true"),
+                        ComplexValue.of("value", "a@example.com")),
                 Attribute.of(ENTERPRISE + ":employeeNumber", "00042"),
-                Attribute.of(ENTERPRISE + ":manager.value", "m1"));
-        JsonNode resource = new ScimResourceWriter(model, "User", n -> model.resolve("User", n), false, false,
-                p -> model.isMultiValued("User", p)).toResource(written, List.of(CORE));
+                Attribute.of(ENTERPRISE + ":manager", ComplexValue.of("value", "m1")));
+        JsonNode resource = new ScimResourceWriter(model, "User", false, false).toResource(written, List.of(CORE));
         Map<String, List<Object>> expected = new LinkedHashMap<>();
         written.forEach(a -> expected.put(a.name(), a.values()));
+        expected.put("active", List.of(true));
+        expected.put("emails", List.of(ComplexValue.of("type", "work", "value", "w@example.com", "primary", true),
+                ComplexValue.of("value", "a@example.com")));
         assertEquals(expected, read(resource, "User"));
     }
 
     @Test
-    void translatesTypedAndExtensionFilters() throws ConnectorException {
-        connector(ScimConnector.PROP_ATTRIBUTE_TYPES, ENTERPRISE + ":costCenter=integer");
-        ScimFilterTranslator user = connector.filterTranslator("User");
-        assertEquals("emails[type eq \"work\" and value eq \"a@example.com\"]",
-                user.translate(Filters.eq("emails@work", "a@example.com")));
-        assertEquals("(addresses[type eq \"work\" and locality sw \"Mu\"] and emails[type eq \"home\" and value pr])",
-                user.translate(Filters.and(Filters.startsWith("addresses@work.locality", "Mu"),
-                        Filters.present("emails@home"))));
-        assertEquals(ENTERPRISE + ":department eq \"R&D\"", user.translate(Filters.eq(ENTERPRISE + ".department", "R&D")));
-        assertEquals(ENTERPRISE + ":costCenter eq 4711", user.translate(Filters.eq(ENTERPRISE + "::costCenter", "4711")));
-        assertEquals("userName eq \"jdoe\"", user.translate(Filters.eq(CORE + ":userName", "jdoe")));
-        assertEquals("x-level eq 3", user.translate(Filters.eq("x-level{n}", "3")));
-        assertEquals("active eq true", user.translate(Filters.eq("active", "TRUE")));
-        assertEquals("employeeNumber eq \"00042\"", user.translate(Filters.eq("employeeNumber{s}", "00042")));
-        for (String name : List.of("emails@wo\"rk", "emails[type eq \"x\"]", "emails@work.value.x", "a b")) {
-            assertThrows(IllegalArgumentException.class, () -> user.translate(Filters.eq(name, "x")), name);
-        }
-        assertThrows(IllegalArgumentException.class, () -> user.translate(Filters.eq("active", "true or userName pr")));
-    }
-
-    @Test
-    void searchesWithTranslatedAttributesAndFilters() throws ConnectorException {
+    void searchesWithNativeFiltersAndRequestedAttributes() throws ConnectorException {
         connector();
         connector.create(new CreateRequest("User", Identifier.of("jdoe"), List.of(Attribute.of("userName", "jdoe"),
-                Attribute.of("emails@work", "w@example.com"), Attribute.of("emails@home", "h@example.com"),
-                Attribute.of(ENTERPRISE + ":department", "R&D"), Attribute.of("title", "Dev"))));
+                Attribute.of("emails", ComplexValue.of("type", "work", "value", "w@example.com")),
+                Attribute.of(ENTERPRISE + ":department", "R&D"), Attribute.of("title", "Dev"),
+                Attribute.of("name", ComplexValue.of("givenName", "John", "familyName", "Doe")))));
         connector.create(new CreateRequest("User", Identifier.of("other"), List.of(Attribute.of("userName", "other"),
-                Attribute.of("emails@home", "w@example.com"))));
+                Attribute.of("emails", ComplexValue.of("type", "home", "value", "w@example.com")))));
+
         List<ConnectorObject> found = new ArrayList<>();
-        connector.search(SearchRequest.of("User", Filters.eq("emails@work", "W@example.com"))
-                .withAttributesToGet(Set.of("emails@work", ENTERPRISE + ".department", "unknown attr")), found::add);
+        connector.search(SearchRequest.of("User", Filters.elementMatch("emails",
+                        Filters.and(Filters.eq("type", "work"), Filters.eq("value", "W@example.com"))))
+                .withAttributesToGet(Set.of("emails", ENTERPRISE + ":department", "name.givenName", "unknown attr")),
+                found::add);
         assertEquals(1, found.size());
         ConnectorObject user = found.getFirst();
-        assertEquals(Set.of("emails@work", ENTERPRISE + ":department"),
-                user.attributes().stream().map(Attribute::name).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(Set.of("emails", ENTERPRISE + ":department", "name"), names(user));
+        assertEquals(List.of(ComplexValue.of("givenName", "John")), user.attribute("name").orElseThrow().values());
         String uri = URLDecoder.decode(server.requests.getLast().uri(), StandardCharsets.UTF_8);
-        assertTrue(uri.contains("filter=emails[type eq \"work\" and value eq \"W@example.com\"]"), uri);
-        assertTrue(uri.contains("attributes=emails," + ENTERPRISE + ":department&"), uri);
+        assertTrue(uri.contains("filter=emails[(type eq \"work\" and value eq \"W@example.com\")]"), uri);
+        assertTrue(uri.contains("attributes="), uri);
+        for (String entry : List.of("emails", ENTERPRISE + ":department", "name.givenName")) {
+            assertTrue(uri.contains(entry), uri);
+        }
 
         found.clear();
-        connector.search(SearchRequest.read("User", user.identifier())
-                .withAttributesToGet(Set.of(ENTERPRISE + ":department")), found::add);
-        assertEquals(List.of("R&D"), found.getFirst().attribute(ENTERPRISE + ":department").orElseThrow().values());
+        connector.search(SearchRequest.of("User", Filters.not(Filters.eq("userName", "jdoe"))), found::add);
+        assertEquals(List.of("other"), found.stream().map(o -> o.attribute("userName").orElseThrow().values()
+                .getFirst()).toList());
+        uri = URLDecoder.decode(server.requests.getLast().uri(), StandardCharsets.UTF_8);
+        assertTrue(uri.contains("filter=not(userName eq \"jdoe\")"), uri);
     }
 
     @Test
-    void aliasesApplyOnWriteReadFilterAndRequestedAttributes() throws ConnectorException {
-        connector(ScimConnector.PROP_ATTRIBUTE_ALIASES, "workMail=emails@work",
-                ScimConnector.PROP_ATTRIBUTE_ALIASES, "dept=" + ENTERPRISE + ":department");
-        connector.create(new CreateRequest("User", Identifier.of("jdoe"), List.of(Attribute.of("userName", "jdoe"),
-                Attribute.of("workMail", "w@example.com"), Attribute.of("workMail.primary", "true"),
-                Attribute.of("dept", "R&D"))));
-        ObjectNode stored = server.users().values().iterator().next();
-        assertEquals("[{\"type\":\"work\",\"value\":\"w@example.com\",\"primary\":true}]",
-                stored.get("emails").toString());
-        assertEquals("R&D", stored.path(ENTERPRISE).path("department").asString());
-
+    void readsByIdAndEvaluatesTheFilterLocally() throws ConnectorException {
+        connector();
+        String id = connector.create(new CreateRequest("User", Identifier.of("jdoe"), List.of(
+                Attribute.of("userName", "jdoe"), Attribute.of(ENTERPRISE + ":department", "R&D")))).identifier().value();
         List<ConnectorObject> found = new ArrayList<>();
-        connector.search(SearchRequest.of("User", Filters.eq("dept", "R&D")), found::add);
-        assertEquals(Set.of("userName", "workMail", "workMail.primary", "dept", "meta.resourceType"),
-                found.getFirst().attributes().stream().map(Attribute::name)
-                        .filter(n -> !n.startsWith("meta.") || n.equals("meta.resourceType"))
-                        .collect(java.util.stream.Collectors.toSet()));
-        String uri = URLDecoder.decode(server.requests.getLast().uri(), StandardCharsets.UTF_8);
-        assertTrue(uri.contains("filter=" + ENTERPRISE + ":department eq \"R&D\""), uri);
+        connector.search(SearchRequest.read("User", Identifier.of(id))
+                .withAttributesToGet(Set.of(ENTERPRISE + ":department")), found::add);
+        assertEquals(Set.of(ENTERPRISE + ":department"), names(found.getFirst()));
+        assertTrue(URLDecoder.decode(server.requests.getLast().uri(), StandardCharsets.UTF_8)
+                .contains("attributes=" + ENTERPRISE + ":department"), server.requests.getLast().uri());
 
         found.clear();
-        connector.search(SearchRequest.read("User", Identifier.of(stored.path("id").asString()))
-                .withAttributesToGet(Set.of("workMail", "dept")), found::add);
-        assertEquals(Set.of("workMail", "dept"),
-                found.getFirst().attributes().stream().map(Attribute::name).collect(java.util.stream.Collectors.toSet()));
-        uri = URLDecoder.decode(server.requests.getLast().uri(), StandardCharsets.UTF_8);
-        assertTrue(uri.contains("attributes=emails," + ENTERPRISE + ":department")
-                || uri.contains("attributes=" + ENTERPRISE + ":department,emails"), uri);
-
-        server.requests.clear();
-        connector.update(new UpdateRequest("User", Identifier.of(stored.path("id").asString()),
-                List.of(Modification.replace("workMail", "n@example.com"))));
-        assertTrue(server.requests.getFirst().body().contains("emails[type eq \\\"work\\\"].value"),
-                server.requests.getFirst().body());
-        assertEquals("n@example.com", server.users().values().iterator().next().get("emails").get(0).path("value").asString());
+        connector.search(withFilter(SearchRequest.read("User", Identifier.of(id)), Filters.eq("userName", "other"))
+                .withAttributesToGet(Set.of("title")), found::add);
+        assertEquals(List.of(), found);
+        assertTrue(!server.requests.getLast().uri().contains("attributes="), server.requests.getLast().uri());
+        connector.search(withFilter(SearchRequest.read("User", Identifier.of(id)), Filters.eq("USERNAME", "JDOE"))
+                .withAttributesToGet(Set.of("title")), found::add);
+        assertEquals(1, found.size());
     }
 }

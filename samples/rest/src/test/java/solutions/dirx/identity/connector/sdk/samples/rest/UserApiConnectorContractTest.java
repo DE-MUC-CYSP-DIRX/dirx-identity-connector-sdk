@@ -19,6 +19,7 @@
 package solutions.dirx.identity.connector.sdk.samples.rest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -31,10 +32,12 @@ import org.junit.jupiter.api.Test;
 import solutions.dirx.identity.connector.sdk.api.Connector;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.CreateRequest;
+import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.Filters;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
@@ -80,7 +83,7 @@ class UserApiConnectorContractTest extends ConnectorContractTests {
     protected CreateRequest newObject(String suffix) {
         return new CreateRequest(UserApiConnector.USER, Identifier.of("user-" + suffix), List.of(
                 Attribute.of("email", suffix + "@example.com"),
-                Attribute.of("name.given", "Given " + suffix),
+                Attribute.of("name", ComplexValue.of("given", "Given " + suffix)),
                 Attribute.of("roles", "reader")));
     }
 
@@ -94,6 +97,20 @@ class UserApiConnectorContractTest extends ConnectorContractTests {
         return Filters.and(
                 Filters.eq("email", request.attribute("email").orElseThrow().firstString().orElseThrow()),
                 Filters.startsWith("name.given", "Given"));
+    }
+
+    @Test
+    void nestedObjectIsAComplexAttribute() throws ConnectorException {
+        Identifier id = create(newObject("nested"));
+        kit().update(UserApiConnector.USER, id, Modification.replace("name.family", "Doe"),
+                Modification.replace("active", "true"));
+        ConnectorObject read = kit().read(UserApiConnector.USER, id).orElseThrow();
+        assertEquals(ComplexValue.of("given", "Given nested", "family", "Doe"),
+                read.attribute("name").orElseThrow().values().getFirst());
+        assertEquals(List.of(true), read.attribute("active").orElseThrow().values());
+        ConnectorException e = assertThrows(ConnectorException.class,
+                () -> kit().update(UserApiConnector.USER, id, Modification.replace("created", "x")));
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, e.getErrorCode());
     }
 
     @Test
@@ -112,7 +129,7 @@ class UserApiConnectorContractTest extends ConnectorContractTests {
         kit().update(UserApiConnector.USER, id, Modification.add("roles", "writer"));
         assertEquals(List.of("reader", "writer"),
                 kit().read(UserApiConnector.USER, id).orElseThrow().attribute("roles").orElseThrow().strings());
-        kit().update(UserApiConnector.USER, id, Modification.delete("roles", "reader", "writer"));
+        kit().update(UserApiConnector.USER, id, Modification.removeValues("roles", "reader", "writer"));
         assertTrue(kit().read(UserApiConnector.USER, id).orElseThrow().attribute("roles").isEmpty());
     }
 }

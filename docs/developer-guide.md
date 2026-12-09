@@ -98,16 +98,41 @@ can use these contracts in IDEs and static nullness checkers; they add no runtim
 
 ### Attributes and modifications
 
-* Attribute names compare case-insensitively.
-* Values are `String`, `byte[]`, `Boolean`, `Long`, `Integer` or `SecretValue`.
-* `Modification.Operation`:
-  * `ADD` adds values. If a value already exists, report `ATTRIBUTE_OR_VALUE_EXISTS`.
-  * `REPLACE` replaces all values. An empty list removes the attribute.
-  * `DELETE` removes the given values. With no values, it removes the whole attribute. Report
-    `NO_SUCH_ATTRIBUTE` if the attribute or value does not exist.
-* A password change is a `REPLACE` with a `SecretValue`. Call `reveal()` only where you need
-  the clear text, and never log it. `SecretValue.toString()` prints `****`.
+The attribute model is structured and protocol-neutral. RFC 7643 and RFC 7644 define what values,
+paths and modifications mean; your connector decides how they are stored in the target.
 
+* Attribute names compare case-insensitively. Attributes of a schema extension carry the schema
+  URN: `urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department`.
+* Scalar values are `String`, `byte[]`, `Boolean`, `Integer`, `Long`, `BigDecimal`, `Instant` or
+  `SecretValue`. A **`ComplexValue`** holds named sub-attributes, for example
+  `name = {givenName, familyName}` or one element of `emails = [{type=work, value=…}, …]`.
+* **Convert values with your target schema.** Hosts may send strings for typed attributes, for
+  example `"true"` for a boolean. Call `ValueConversion.convert(name, value, attributeInfo)`
+  before you write a value or a filter literal; it throws `SCHEMA_VIOLATION` without the value
+  in the message. A scalar for a complex attribute with a `value` sub-attribute becomes
+  `{value=…}`.
+* A `Modification` has an `AttributePath`: `attr`, `attr.sub`, `attr[filter]` or
+  `attr[filter].sub` (RFC 7644 path notation). `Modification.Operation` follows RFC 7644
+  section 3.5.2:
+  * `ADD` adds values. Values that are already present change nothing. On a single-valued
+    attribute it sets the value.
+  * `REPLACE` replaces all values, or the selected elements or sub-attributes.
+  * `REMOVE` takes no values and unassigns the attribute, sub-attribute or selected elements.
+    `Modification.removeValues("roles", "a")` builds `roles[value eq "a"]`.
+  * A selector that matches nothing is no change for `REMOVE` and `NO_SUCH_ATTRIBUTE` for `ADD`
+    and `REPLACE`.
+  * Apply the modifications of an update in order and atomically.
+* **Helpers.** `ModificationApplier.apply(object, modifications, objectClass)` implements all
+  these rules on a `ConnectorObject`, including the `primary` reset and mutability checks. Use it
+  if your target has no partial updates: read, apply, write. `FilterEvaluator` and
+  `AttributeProjection` evaluate filters and `attributesToGet` with the same rules.
+* **Targets without complex attributes.** Call `StructureCheck.requireScalar(request)` in
+  `create`, `update` and `search`. It rejects `ComplexValue`s, sub-attribute paths and element
+  filters with `INVALID_REQUEST`, and lets `removeValues` selectors pass;
+  `StructureCheck.matchingValues` evaluates them. The template does this.
+* A password change is a `REPLACE` with a `SecretValue`. Call `reveal()` only where you need
+  the clear text, and never log it. `SecretValue.toString()` prints `****`. A `ComplexValue`
+  never contains a `SecretValue`.
 ### Search
 
 * `scope()` is one of these:
@@ -120,8 +145,14 @@ can use these contracts in IDEs and static nullness checkers; they add no runtim
     `UNSUPPORTED_OPERATION` from the parts the target cannot express.
   * Evaluate it locally with `FilterEvaluator.matches(filter, object)`.
   * Combine both. Push down what you can, and evaluate the full filter locally afterwards.
-* `attributesToGet()` is empty for the default set of attributes. Use
-  `request.isRequested(name)` to check whether an attribute is needed.
+* `filter()` leaves may name sub-attributes (`name.givenName`). `ElementMatch` requires one element
+  of a multi-valued complex attribute to satisfy its whole condition, for example
+  `emails[type eq "work" and value eq "x"]`. A comparison on a multi-valued attribute is true if
+  any value satisfies it.
+* `attributesToGet()` is empty for the default set of attributes. Entries are `attr` or
+  `attr.sub`; `attr.sub` returns `attr` with only the requested sub-attributes. Use
+  `request.isRequested(name)` to check whether an attribute is needed, and
+  `AttributeProjection.project(object, attributesToGet)` to project a full object.
 * **Paging.** If `pageSize()` is greater than 0, return at most that many objects. Then
   return `SearchResult.nextPage(cookie)`. The cookie is an opaque string, for example an
   offset or the target's continuation token, and comes back in `pageCookie()`. The REST
@@ -163,10 +194,10 @@ workflows depend on these codes.
 |---|---|
 | The object to create already exists | `ALREADY_EXISTS` |
 | The object to update, delete or read does not exist | `NOT_FOUND` |
-| A value to add already exists | `ATTRIBUTE_OR_VALUE_EXISTS` |
-| An attribute or value to delete does not exist | `NO_SUCH_ATTRIBUTE` |
-| The target rejects the data (missing or invalid attribute) | `SCHEMA_VIOLATION` |
-| The request makes no sense, for example a missing identifier or an invalid cookie | `INVALID_REQUEST` |
+| A value to add already exists and the target cannot ignore it | `ATTRIBUTE_OR_VALUE_EXISTS` |
+| `ADD` or `REPLACE` with a selector that matches no element | `NO_SUCH_ATTRIBUTE` |
+| The target rejects the data (missing or invalid attribute, a value that does not fit the type) | `SCHEMA_VIOLATION` |
+| The request makes no sense, for example a missing identifier, an invalid cookie or a path the target cannot store | `INVALID_REQUEST` |
 | Operation, object type or filter not supported | `UNSUPPORTED_OPERATION` |
 | Authentication failed | `INVALID_CREDENTIALS` |
 | Not authorized | `PERMISSION_DENIED` |
@@ -216,30 +247,34 @@ See the `rest` sample.
 ### SCIM 2.0 (`dirx-dxi-connector-sdk-scim`)
 
 `ScimConnector` is a complete SCIM 2.0 connector. Custom schemas, schema extensions and
-object types are configuration only: the mapping in DirX Identity uses attribute names that
-address SCIM attributes directly, and the connector takes the attribute types from a schema
-model. You can still extend it through its protected hooks for logic that is not mapping
-logic, for example derived attributes.
+object types are configuration only: the connector maps the structured model to SCIM JSON and
+takes the attribute types from a schema model. You can still extend it through its protected
+hooks for logic that is not mapping logic, for example derived attributes.
 
-Attribute names:
-
-| Name | SCIM attribute |
+| SDK | SCIM JSON |
 |---|---|
-| `userName`, `name.givenName` | simple attribute, sub-attribute of a complex attribute |
-| `emails@work`, `addresses@home.locality` | `value` or another sub-attribute of the element with `type` `work` (`home`) |
-| `members.value` | the `value` of all elements of a multi-valued attribute |
-| `urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department` | attribute of a schema extension |
-| `employeeNumber{s}` | value sent as string; `{b}` boolean, `{n}` number |
+| `userName = "x"` | `"userName":"x"` |
+| `name = ComplexValue{givenName="x"}` | `"name":{"givenName":"x"}` |
+| `emails = [ComplexValue{type=work, value=x, primary=true}, …]` | `"emails":[{"type":"work","value":"x","primary":true}, …]` |
+| `urn:…:enterprise:2.0:User:department = "d"` | `"urn:…:enterprise:2.0:User":{"department":"d"}`, URI added to `schemas` |
+| `urn:…:enterprise:2.0:User:manager = ComplexValue{value="42"}` or `"42"` | `"urn:…:enterprise:2.0:User":{"manager":{"value":"42"}}` |
+| `active = Boolean.TRUE` or `"true"` | `"active":true` (schema type `boolean`) |
 
-Resources are read with the same names. The schema model combines the RFC 7643 core
-schemas, the definitions discovered through `/ResourceTypes` and `/Schemas`, and the
-configured definitions. Values are converted by the attribute type, for example `active`
-is sent as JSON boolean.
+Resources are read the same way: complex attributes as `ComplexValue`, extension attributes under
+their qualified names, values by schema type (`dateTime` as `Instant`, `decimal` as
+`BigDecimal`). The schema model combines the RFC 7643 core schemas, the definitions discovered
+through `/ResourceTypes` and `/Schemas`, and the configured definitions; `schema()` reports
+complex attributes with their sub-attributes. Values that do not fit the schema type fail with
+`SCHEMA_VIOLATION`. Flat names such as `emails@work` are not SCIM names; hosts that use them go
+through the `flat` module.
+
+Each update is one PATCH request with one operation per modification (`add`, `replace`,
+`remove`, with RFC 7644 paths such as `emails[type eq "work"].value`), which the provider
+applies atomically. A `noTarget` answer becomes `NO_SUCH_ATTRIBUTE`.
 
 | Property | Meaning |
 |---|---|
 | `scim.resourceTypes` | Resource types of object types, for example `Account=Users;schema=urn:ietf:params:scim:schemas:core:2.0:User;extensions=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User` (also `requiredExtensions=`) |
-| `scim.attributeAliases` | Simple names for attribute names, for example `department=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department`; aliases apply on write, read, in filters and requested attributes |
 | `scim.endpoints` | Object type to endpoint mapping, for example `Account=/Users,Group=/Groups` |
 | `scim.discovery` | Schema discovery: `lazy` (default), `init` or `off` |
 | `scim.schemaDefinitions` | RFC 7643 `Schema` and `ResourceType` definitions, inline JSON or file paths |
@@ -248,24 +283,32 @@ is sent as JSON boolean.
 | `scim.nonStringAttributes` | Attributes written unquoted in filters |
 | `scim.strictSchema` | Reject attributes unknown to the schema model |
 | `scim.inferValueTypes` | Send values of unknown attributes that look like booleans or numbers as such |
-| `scim.typedReplace` | PATCH of typed names: `filter` (default) or `removeAdd` |
+| `scim.valuePathPatch` | PATCH with selector paths: `native` (default) sends them; `replaceAttribute` reads the resource, applies the update with `ModificationApplier` and sends one `replace` (or `remove`) of the final value per touched attribute, with `If-Match` when the provider returned an `ETag` |
 | `scim.createIdentifierAttribute` | Attribute that receives the identifier on create |
 | `scim.updateMethod` | `PATCH` (default) or `PUT` |
 | `scim.pageSize` | Default page size |
 | `scim.testPath` | Path used by `test()` |
 | `scim.contentType` | Content type of requests, `application/scim+json` (default) or `application/json` |
 
+`scim.valuePathPatch=replaceAttribute` is for providers that do not support selector paths in
+PATCH or answer an unmatched `remove` with `noTarget`. Without `ETag` support at the provider, a
+write by another client between the read and the PATCH can be overwritten.
+
+The revision 1 properties `scim.attributeAliases` (now `flat.attributeAliases`) and
+`scim.typedReplace` (now `scim.valuePathPatch`) are rejected with `CONFIGURATION`.
 Group membership can be written from both sides:
 
-* On a Group, map `members.value` (user ids). Members are added and removed with PATCH on
-  `members[value eq "<id>"]`.
-* On a User, map `groups` or `groups.value` (group ids). `groups` is read-only in RFC 7643, so
+* On a Group, write `members` with `{value=<user id>}` elements. Members are added and removed
+  with PATCH, for example `remove` on `members[value eq "<id>"]`.
+* On a User, write `groups` with `{value=<group id>}` elements or plain group ids: ADD, REPLACE,
+  REMOVE of `groups`, and REMOVE of `groups[value eq "<id>" or …]` (as built by
+  `Modification.removeValues`); other paths fail with `INVALID_REQUEST`. `groups` is read-only in RFC 7643, so
   the connector sends no `groups` to `/Users`; instead it sends one `PATCH` of `members` per
   changed group to the endpoint of the resource type with the core Group schema (`Groups` by
-  default). On create, this happens after the user has been created. `REPLACE`, and `DELETE`
-  without values, compare with the current `groups` of the user. The group updates are not
-  atomic: if one fails, the error names the groups that were and were not changed, and
-  updates already applied stay. `groups.value` is read as usual.
+  default). On create, this happens after the user has been created. `REPLACE` and `REMOVE`
+  compare with the current `groups` of the user; ADD alone does not read them. The group updates
+  are not atomic: if one fails, the error names the groups that were and were not changed, and
+  updates already applied stay. The reported schema keeps `groups` read-only.
 
 Some providers return invalid or incomplete data from `/Schemas`. Set `scim.discovery=off`
 for them; the connector then uses the built-in core schemas and, if needed, the definitions
@@ -273,7 +316,7 @@ in `scim.schemaDefinitions` (for example a corrected copy of the provider's `/Sc
 response).
 
 The REST properties apply as well. See the `scim` sample for a configuration-only setup
-of the enterprise extension.
+of the enterprise extension with qualified names.
 
 ### JDBC (`dirx-dxi-connector-sdk-jdbc`)
 
@@ -284,14 +327,55 @@ pages with `OFFSET`/`FETCH`.
 |---|---|
 | `jdbc.tables` | Object type to table mapping |
 | `jdbc.keyColumns` | Key column per table |
+| `jdbc.attributeColumns` | Optional: sub-attribute of a single-valued complex attribute in a main-table column, or a renamed column, for example `User.name.givenName=given_name` |
+| `jdbc.childTables` | Optional: multi-valued attribute in a child table with a foreign-key column, one row per value, for example `User.emails=user_email:user_id` (complex, one column per sub-attribute) or `User.roles=user_role:user_id:scalar` |
 | `jdbc.driver` | Optional JDBC driver class |
 | `jdbc.queryTimeout` | Query timeout |
 | `jdbc.testQuery` | Query used by `test()` |
 | `jdbc.paging` | Paging mode |
 | `jdbc.property.*` | Passed to the JDBC driver |
 
+`REMOVE` of a column is unconditional; `REMOVE` with a selector works on child tables only. Values
+are converted to the column types (`BigDecimal` for `DECIMAL`/`NUMERIC`, `Instant` for timestamps,
+read and written in UTC). Updates of an object run in one transaction; `ElementMatch` filters
+become `EXISTS` subqueries on the child table.
+
 The connection URL is the JDBC URL. Bundle the JDBC driver with your connector. See the
 `jdbc` sample for extension points such as soft delete and custom SQL.
+
+### Flat projection (`dirx-dxi-connector-sdk-flat`)
+
+`FlatProjection` converts between the structured model and flat name/value pairs in both
+directions. Hosts with flat attribute names, such as the DirX Identity adapter, and connectors
+that store flat columns, such as the `csv` sample, use it. The SCIM, REST and JDBC modules do not
+depend on it.
+
+| Flat name | Structured |
+|---|---|
+| `name.givenName` | sub-attribute `givenName` of the single-valued complex `name` |
+| `emails@work`, `addresses@work.locality` | `value` (or `locality`) of the `emails` (`addresses`) element with `type` `work`; one value per typed name |
+| `members.value` | `value` of all elements of a multi-valued complex attribute |
+| `emails` with JSON object strings | complex values, lossless; read back only when requested |
+| `urn:…:User:department`, `urn:…:User.department`, `urn:…:User::department` | qualified `urn:…:User:department` |
+| `active{b}`, `level{n}`, `employeeNumber{s}` | hint: value as `Boolean`, number or `String` where the target schema does not describe the attribute |
+
+```java
+FlatProjection p = FlatProjection.create(schema, configuration);   // schema may be null
+List<Attribute> structured = p.toStructured(objectType, flatAttributes);
+Set<String> needed = p.requiredAttributes(objectType, flatModifications);
+List<Modification> mods = p.toStructuredModifications(objectType, flatModifications, current);
+List<Attribute> flat = p.toFlat(objectType, connectorObject.attributes(), requestedFlatNames);
+```
+
+`FlatModification` carries DSML semantics (`ADD`, `REPLACE`, `DELETE` with or without values).
+Some of them depend on the current object, for example DELETE of a value of a single-valued
+attribute or an upsert of `emails@work`; `requiredAttributes` names the attributes the host must
+read first. The read and the update are not one transaction.
+
+| Property | Meaning |
+|---|---|
+| `flat.attributeAliases` | Simple names for flat names, for example `workMail=emails@work`; applied on write, read, in filters and requested attributes |
+| `flat.jsonAttributes` | Attributes whose flat values are JSON object strings when there is no schema |
 
 ## 9. Testing
 
@@ -301,13 +385,16 @@ Add `dirx-dxi-connector-sdk-test` as a test dependency.
   `configuration()`, `objectType()` and `newObject(suffix)`. Override `sampleModification()`,
   `filterMatching(...)` and `pageSize()` as needed. The inherited tests check the behavior
   DirX Identity relies on: create/read/update/delete, error codes for missing and existing
-  objects, filters, paging and early termination. Run them against a test instance of your
+  objects, filters, paging and early termination. If `schema()` reports the complex attributes
+  of the test kit's schema fixture (`name`, `emails`, `roles`), the structured cases of RFC 7644
+  PATCH semantics run as well. Run them against a test instance of your
   target, or against a local fake.
 * **Test kit.** `ConnectorTestKit.open(connector, configuration)` gives you a convenient,
   synchronous API (`create`, `update`, `read`, `search`, `searchAll`, `delete`) for your own
   tests. `TestConnectorContext` captures log output.
-* **In-memory connector.** `InMemoryConnector` is a reference implementation of the contract.
-  It is useful when you test code that consumes connectors.
+* **In-memory connector.** `InMemoryConnector` is a reference implementation of the contract,
+  with an optional `Schema` for complex attributes. It is useful when you test code that
+  consumes connectors.
 
 ## 10. Packaging and deployment
 
@@ -356,6 +443,7 @@ context class loader is set to the bundle loader during every call, so libraries
 - [ ] Only the supported operation interfaces are implemented
 - [ ] `ALREADY_EXISTS` and `NOT_FOUND` are reported correctly; other errors are mapped
 - [ ] Search honors scope, filter, `attributesToGet`, paging and early termination
+- [ ] Values are converted with the target schema; structured input is mapped or rejected with `StructureCheck`
 - [ ] Secrets are never logged or included in messages
 - [ ] Contract tests pass
 - [ ] Supported properties are documented

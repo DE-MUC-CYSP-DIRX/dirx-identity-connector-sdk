@@ -23,8 +23,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import org.jspecify.annotations.Nullable;
 import java.util.Set;
+
+import org.jspecify.annotations.Nullable;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -47,7 +48,7 @@ import solutions.dirx.identity.connector.sdk.api.UpdateOp;
 import solutions.dirx.identity.connector.sdk.api.UpdateRequest;
 import solutions.dirx.identity.connector.sdk.api.UpdateResult;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
-import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.AttributeProjection;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.FilterEvaluator;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
@@ -55,8 +56,10 @@ import solutions.dirx.identity.connector.sdk.api.model.Modification;
 import solutions.dirx.identity.connector.sdk.api.model.Schema;
 import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
 import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeType;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.ObjectClassInfo;
 import solutions.dirx.identity.connector.sdk.api.model.SearchFilter;
 import solutions.dirx.identity.connector.sdk.api.model.SearchScope;
+import solutions.dirx.identity.connector.sdk.api.model.ValueConversion;
 import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
 import solutions.dirx.identity.connector.sdk.rest.Json;
 import solutions.dirx.identity.connector.sdk.rest.PageCookies;
@@ -75,8 +78,10 @@ import solutions.dirx.identity.connector.sdk.rest.RestRequest;
  * </pre>
  *
  * <p>A user looks like {@code {"id": "jdoe", "email": "...", "name": {"given": "...",
- * "family": "..."}, "roles": ["..."], "active": true}}. Nested properties become dotted
- * attribute names such as {@code name.given}.
+ * "family": "..."}, "roles": ["..."], "active": true}}. The nested {@code name} object is the
+ * complex attribute {@code name} with the sub-attributes {@code given} and {@code family};
+ * {@link Json} maps it to and from a {@code ComplexValue} and uses the schema to convert values
+ * and to render multi-valued attributes as arrays.
  *
  * <p>The base URL and credentials come from the standard connection settings; see {@link
  * RestClient#fromConfiguration} for the supported authentication properties.
@@ -89,7 +94,14 @@ public class UserApiConnector implements Connector, TestOp, SchemaOp, CreateOp, 
     public static final String USER = "User";
 
     private static final int DEFAULT_PAGE_SIZE = 100;
-    private static final Set<String> MULTI_VALUED = Set.of("roles");
+    private static final ObjectClassInfo SCHEMA = ObjectClassInfo.of(USER,
+            AttributeInfo.of("email", AttributeType.STRING),
+            AttributeInfo.complex("name",
+                    AttributeInfo.of("given", AttributeType.STRING),
+                    AttributeInfo.of("family", AttributeType.STRING)),
+            AttributeInfo.of("roles", AttributeType.STRING).asMultiValued(),
+            AttributeInfo.of("active", AttributeType.BOOLEAN),
+            AttributeInfo.of("created", AttributeType.STRING).asReadOnly());
     private static final Set<String> SERVER_FILTERABLE = Set.of("email", "active");
 
     private @Nullable RestClient client;
@@ -116,13 +128,7 @@ public class UserApiConnector implements Connector, TestOp, SchemaOp, CreateOp, 
 
     @Override
     public Schema schema() {
-        return Schema.of(Schema.ObjectClassInfo.of(USER,
-                AttributeInfo.of("email", AttributeType.STRING),
-                AttributeInfo.of("name.given", AttributeType.STRING),
-                AttributeInfo.of("name.family", AttributeType.STRING),
-                AttributeInfo.of("roles", AttributeType.STRING).asMultiValued(),
-                AttributeInfo.of("active", AttributeType.BOOLEAN),
-                AttributeInfo.of("created", AttributeType.STRING).asReadOnly()));
+        return Schema.of(SCHEMA);
     }
 
     @Override
@@ -131,7 +137,7 @@ public class UserApiConnector implements Connector, TestOp, SchemaOp, CreateOp, 
         if (request.identifier() == null) {
             throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, "the user id is required");
         }
-        ObjectNode body = Json.toObject(request.attributes(), MULTI_VALUED::contains);
+        ObjectNode body = Json.toObject(request.attributes(), SCHEMA);
         body.put("id", request.identifier().value());
         JsonNode created = client.postJson("users", body);
         return new CreateResult(Identifier.of(created.path("id").asString(request.identifier().value())),
@@ -149,16 +155,16 @@ public class UserApiConnector implements Connector, TestOp, SchemaOp, CreateOp, 
         long offset = PageCookies.offset(request.pageCookie(), 0);
         while (true) {
             RestRequest.Builder get = RestRequest.get("users").query("offset", offset).query("limit", limit);
-            serverFilter.ifPresent(f -> get.query(f.attribute(), f.value()));
+            serverFilter.ifPresent(f -> get.query(f.attribute(), ValueConversion.toText(f.value())));
             JsonNode page = client.send(get.build()).json();
             List<JsonNode> items = new ArrayList<>(page.path("items").values());
             for (JsonNode item : items) {
-                ConnectorObject object = toObject(request, item);
+                ConnectorObject object = toObject(item);
                 // the server only applies the simple equality filter; evaluate the full filter here
-                if (request.filter() != null && !FilterEvaluator.matches(request.filter(), object)) {
+                if (request.filter() != null && !FilterEvaluator.matches(request.filter(), object, SCHEMA)) {
                     continue;
                 }
-                if (!handler.handle(object)) {
+                if (!handler.handle(AttributeProjection.project(object, request.attributesToGet()))) {
                     return SearchResult.done();
                 }
             }
@@ -177,15 +183,16 @@ public class UserApiConnector implements Connector, TestOp, SchemaOp, CreateOp, 
     public UpdateResult update(UpdateRequest request) throws ConnectorException {
         checkType(request.objectType());
         for (Modification mod : request.modifications()) {
-            if (mod.hasName("id") || mod.hasName("created")) {
-                throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, mod.attributeName() + " cannot be changed");
+            if (mod.hasName("id")) {
+                throw new ConnectorException(ErrorCode.SCHEMA_VIOLATION, "id cannot be changed");
             }
         }
         String path = path(request.identifier());
         if (!(client.getJson(path) instanceof ObjectNode updated)) {
             throw new ConnectorException(ErrorCode.OTHER, "unexpected response for " + path);
         }
-        Json.apply(updated, request.modifications(), MULTI_VALUED::contains);
+        // the schema rejects changes to read-only attributes such as created
+        Json.apply(updated, request.modifications(), SCHEMA);
         client.putJson(path, updated);
         return UpdateResult.unchanged();
     }
@@ -199,21 +206,17 @@ public class UserApiConnector implements Connector, TestOp, SchemaOp, CreateOp, 
     private SearchResult read(SearchRequest request, ResultHandler handler) throws ConnectorException {
         var response = client.send(RestRequest.get(path(request.base())).accept(200, 404).build());
         if (response.statusCode() == 200) {
-            ConnectorObject object = toObject(request, response.json());
-            if (request.filter() == null || FilterEvaluator.matches(request.filter(), object)) {
-                handler.handle(object);
+            ConnectorObject object = toObject(response.json());
+            if (request.filter() == null || FilterEvaluator.matches(request.filter(), object, SCHEMA)) {
+                handler.handle(AttributeProjection.project(object, request.attributesToGet()));
             }
         }
         return SearchResult.done();
     }
 
-    private static ConnectorObject toObject(SearchRequest request, JsonNode item) {
+    private static ConnectorObject toObject(JsonNode item) {
         ConnectorObject.Builder builder = ConnectorObject.builder(USER, Identifier.of(item.path("id").asString()));
-        for (Attribute attribute : Json.toAttributes(item, "id")) {
-            if (request.isRequested(attribute.name())) {
-                builder.attribute(attribute);
-            }
-        }
+        Json.toAttributes(item, "id").forEach(builder::attribute);
         return builder.build();
     }
 

@@ -24,24 +24,46 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
+import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.AttributePath;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
+import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
+import solutions.dirx.identity.connector.sdk.api.model.Identifier;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
+import solutions.dirx.identity.connector.sdk.api.model.ModificationApplier;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeType;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.ObjectClassInfo;
+import solutions.dirx.identity.connector.sdk.api.model.SearchFilter;
+import solutions.dirx.identity.connector.sdk.api.model.ValueConversion;
 import solutions.dirx.identity.connector.sdk.rest.Json;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
  * User-side group membership. {@code groups} of a User is read-only (RFC 7643, section 4.1.2),
- * so changes of {@code groups} or {@code groups.value} are sent as {@code PATCH} of the
- * {@code members} of every changed group: {@code add} of {@code [{"value": userId}]}, or
- * {@code remove} of {@code members[value eq "userId"]}. The changes are not atomic across
- * groups; a failure reports the groups that were and were not changed.
+ * so modifications of {@code groups} are sent as {@code PATCH} of the {@code members} of every
+ * changed group: {@code add} of {@code [{"value": userId}]}, or {@code remove} of
+ * {@code members[value eq "userId"]}. Supported are ADD and REPLACE of {@code groups} with
+ * {@code ComplexValue{value=<groupId>}} or group ids, REMOVE of {@code groups}, and REMOVE of
+ * {@code groups[value eq "<groupId>" or …]}. The changes are not atomic across groups; a failure
+ * reports the groups that were and were not changed.
  */
 final class ScimMembership {
 
     /** The read-only membership attribute of the core User schema. */
     static final String GROUPS = "groups";
+
+    /**
+     * The membership view of {@code groups}: writable, multi-valued, complex. The reported schema
+     * keeps {@code groups} read-only.
+     */
+    private static final ObjectClassInfo VIEW = ObjectClassInfo.of("User", AttributeInfo.complex(GROUPS,
+                    AttributeInfo.of("value", AttributeType.STRING),
+                    AttributeInfo.of("display", AttributeType.STRING),
+                    AttributeInfo.of("type", AttributeType.STRING))
+            .asMultiValued());
 
     /** Sends a request with a JSON body. */
     @FunctionalInterface
@@ -90,108 +112,78 @@ final class ScimMembership {
     }
 
     /**
-     * Tells whether a resolved name is the membership attribute of a User.
+     * Tells whether a resolved path targets the membership attribute.
      *
-     * @param path the resolved name
-     * @return {@code true} for {@code groups} and {@code groups.value}
-     * @throws IllegalArgumentException for other sub-attributes or typed names of {@code groups},
-     *                                  which cannot be written
+     * @param path the resolved path
+     * @return {@code true} for {@code groups}, with or without selector or sub-attribute
      */
-    static boolean isMembership(ScimPath path) {
-        String schema = path.schema();
-        boolean core = schema == null || schema.equalsIgnoreCase(ScimConnector.USER_SCHEMA);
-        if (!core || !path.attribute().equalsIgnoreCase(GROUPS)) {
-            return false;
-        }
-        String sub = path.subAttribute();
-        if (path.type() != null || sub != null && !sub.equalsIgnoreCase("value")) {
-            throw new IllegalArgumentException("only " + GROUPS + " and " + GROUPS + ".value of a user can be"
-                    + " modified, not " + path.canonicalName());
-        }
-        return true;
-    }
-
-    /**
-     * Extracts group ids from membership values: ids, or JSON objects with a {@code value}
-     * as returned for {@code groups}.
-     *
-     * @param values the values
-     * @return the group ids, in order
-     * @throws IllegalArgumentException if a value is empty or a JSON object without {@code value}
-     */
-    static List<String> groupIds(List<Object> values) {
-        Set<String> ids = new LinkedHashSet<>();
-        for (Object v : values) {
-            String s = Attribute.asString(v).strip();
-            if (s.startsWith("{")) {
-                JsonNode node;
-                try {
-                    node = Json.mapper().readTree(s);
-                } catch (JacksonException e) {
-                    throw new IllegalArgumentException("invalid " + GROUPS + " value", e);
-                }
-                s = node.path("value").asString("").strip();
-            }
-            if (s.isEmpty()) {
-                throw new IllegalArgumentException(GROUPS + " values must be group ids");
-            }
-            ids.add(s);
-        }
-        return List.copyOf(ids);
+    static boolean isMembership(AttributePath path) {
+        return path.attribute().equalsIgnoreCase(GROUPS);
     }
 
     /**
      * Computes the membership change of modifications. The current groups are loaded only for
-     * {@code REPLACE} and for {@code DELETE} without values.
+     * REPLACE and REMOVE.
      *
-     * @param modifications the membership modifications, in order
+     * @param modifications the membership modifications with resolved paths, in order
      * @param current       loads the current groups of the user
      * @return the change
-     * @throws ConnectorException if the current groups cannot be loaded
+     * @throws ConnectorException {@link ErrorCode#INVALID_REQUEST} for unsupported modifications,
+     *                            or if the current groups cannot be loaded
      */
     static Change change(List<Modification> modifications, CurrentGroups current) throws ConnectorException {
-        boolean needsCurrent = modifications.stream().anyMatch(m -> m.operation() == Modification.Operation.REPLACE
-                || m.operation() == Modification.Operation.DELETE && m.values().isEmpty());
-        if (needsCurrent) {
-            Set<String> before = current.load();
-            Set<String> after = new LinkedHashSet<>(before);
-            for (Modification m : modifications) {
-                List<String> ids = groupIds(m.values());
-                switch (m.operation()) {
-                    case ADD -> after.addAll(ids);
-                    case DELETE -> {
-                        if (ids.isEmpty()) {
-                            after.clear();
-                        } else {
-                            ids.forEach(after::remove);
-                        }
-                    }
-                    case REPLACE -> {
-                        after.clear();
-                        after.addAll(ids);
-                    }
-                }
-            }
-            Set<String> add = new LinkedHashSet<>(after);
-            add.removeAll(before);
-            Set<String> remove = new LinkedHashSet<>(before);
-            remove.removeAll(after);
-            return new Change(add, remove);
-        }
-        Set<String> add = new LinkedHashSet<>();
-        Set<String> remove = new LinkedHashSet<>();
         for (Modification m : modifications) {
-            for (String id : groupIds(m.values())) {
-                if (m.operation() == Modification.Operation.ADD) {
-                    add.add(id);
-                    remove.remove(id);
-                } else {
-                    remove.add(id);
-                    add.remove(id);
-                }
-            }
+            check(m);
         }
+        boolean needsCurrent = modifications.stream().anyMatch(m -> m.operation() != Modification.Operation.ADD);
+        Set<String> before = needsCurrent ? current.load() : Set.of();
+        List<Object> elements = new ArrayList<>();
+        before.forEach(id -> elements.add(ComplexValue.of("value", id)));
+        ConnectorObject object = new ConnectorObject("User", Identifier.of("user"),
+                elements.isEmpty() ? List.of() : List.of(new Attribute(GROUPS, elements)));
+        ConnectorObject result = ModificationApplier.apply(object, modifications, VIEW);
+        Set<String> after = new LinkedHashSet<>();
+        for (Object v : result.attribute(GROUPS).map(Attribute::values).orElse(List.of())) {
+            after.add(groupId(v));
+        }
+        Set<String> add = new LinkedHashSet<>(after);
+        add.removeAll(before);
+        Set<String> remove = new LinkedHashSet<>(before);
+        remove.removeAll(after);
         return new Change(add, remove);
+    }
+
+    private static void check(Modification m) throws ConnectorException {
+        AttributePath path = m.path();
+        boolean supported = !path.hasSubAttribute() && switch (m.operation()) {
+            case ADD, REPLACE -> !path.hasSelector();
+            case REMOVE -> path.selector() == null || isGroupSelector(path.selector());
+        };
+        if (!supported) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, "unsupported membership modification "
+                    + m.operation() + " " + path + ": supported are ADD and REPLACE of " + GROUPS + ", REMOVE of "
+                    + GROUPS + " and REMOVE of " + GROUPS + "[value eq \"<groupId>\" or …]");
+        }
+        for (Object v : m.values()) {
+            groupId(v);
+        }
+    }
+
+    private static boolean isGroupSelector(SearchFilter filter) {
+        return switch (filter) {
+            case SearchFilter.Equals e -> e.attribute().equalsIgnoreCase("value");
+            case SearchFilter.Or or -> or.filters().stream().allMatch(ScimMembership::isGroupSelector);
+            default -> false;
+        };
+    }
+
+    private static String groupId(Object value) throws ConnectorException {
+        Object id = value instanceof ComplexValue complex ? complex.first("value").orElse("") : value;
+        String s = ValueConversion.toText(id).strip();
+        if (s.isEmpty()) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, GROUPS + " values must be group ids");
+        }
+        return s;
     }
 
     /**

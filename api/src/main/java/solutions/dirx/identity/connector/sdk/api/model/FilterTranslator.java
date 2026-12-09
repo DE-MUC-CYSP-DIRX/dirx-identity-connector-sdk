@@ -28,7 +28,10 @@ import solutions.dirx.identity.connector.sdk.api.ErrorCode;
  * Translates a {@link SearchFilter} into a target-specific representation, bottom-up.
  *
  * <p>Implement the node methods you support; the default implementations of the others
- * throw a {@link ConnectorException} with {@link ErrorCode#INVALID_REQUEST}.
+ * throw a {@link ConnectorException} with {@link ErrorCode#INVALID_REQUEST}, or with
+ * {@link ErrorCode#UNSUPPORTED_OPERATION} for {@code ne}, {@code gt}, {@code lt} and element
+ * matches. Comparison values are typed (see {@link SearchFilter}); convert them with
+ * {@link ValueConversion} for the target attribute.
  *
  * @param <T> the target representation, for example a query string
  */
@@ -47,6 +50,10 @@ public interface FilterTranslator<T> {
             case SearchFilter.Or f -> or(translateAll(f.filters()));
             case SearchFilter.Not f -> not(translate(f.filter()));
             case SearchFilter.Equals f -> equalTo(f.attribute(), f.value());
+            case SearchFilter.NotEquals f -> notEqualTo(f.attribute(), f.value());
+            case SearchFilter.GreaterThan f -> greaterThan(f.attribute(), f.value());
+            case SearchFilter.LessThan f -> lessThan(f.attribute(), f.value());
+            case SearchFilter.ElementMatch f -> elementMatch(f.attribute(), f.condition());
             case SearchFilter.Present f -> present(f.attribute());
             case SearchFilter.Substring f -> substring(f.attribute(), f.initial(), f.any(), f.fin());
             case SearchFilter.GreaterOrEqual f -> greaterOrEqual(f.attribute(), f.value());
@@ -104,7 +111,7 @@ public interface FilterTranslator<T> {
      * @return the translation
      * @throws ConnectorException if not supported
      */
-    default T equalTo(String attribute, String value) throws ConnectorException {
+    default T equalTo(String attribute, Object value) throws ConnectorException {
         throw unsupported("equality");
     }
 
@@ -142,7 +149,7 @@ public interface FilterTranslator<T> {
      * @return the translation
      * @throws ConnectorException if not supported
      */
-    default T greaterOrEqual(String attribute, String value) throws ConnectorException {
+    default T greaterOrEqual(String attribute, Object value) throws ConnectorException {
         throw unsupported("greaterOrEqual");
     }
 
@@ -154,7 +161,7 @@ public interface FilterTranslator<T> {
      * @return the translation
      * @throws ConnectorException if not supported
      */
-    default T lessOrEqual(String attribute, String value) throws ConnectorException {
+    default T lessOrEqual(String attribute, Object value) throws ConnectorException {
         throw unsupported("lessOrEqual");
     }
 
@@ -168,6 +175,59 @@ public interface FilterTranslator<T> {
      */
     default T approx(String attribute, String value) throws ConnectorException {
         throw unsupported("approx");
+    }
+
+    /**
+     * Translates a not-equal node (RFC 7644 {@code ne}).
+     *
+     * @param attribute the attribute name
+     * @param value     the value
+     * @return the translation
+     * @throws ConnectorException {@link ErrorCode#UNSUPPORTED_OPERATION} if not supported
+     */
+    default T notEqualTo(String attribute, Object value) throws ConnectorException {
+        throw unsupportedOperation("ne");
+    }
+
+    /**
+     * Translates a greater-than node (RFC 7644 {@code gt}).
+     *
+     * @param attribute the attribute name
+     * @param value     the value
+     * @return the translation
+     * @throws ConnectorException {@link ErrorCode#UNSUPPORTED_OPERATION} if not supported
+     */
+    default T greaterThan(String attribute, Object value) throws ConnectorException {
+        throw unsupportedOperation("gt");
+    }
+
+    /**
+     * Translates a less-than node (RFC 7644 {@code lt}).
+     *
+     * @param attribute the attribute name
+     * @param value     the value
+     * @return the translation
+     * @throws ConnectorException {@link ErrorCode#UNSUPPORTED_OPERATION} if not supported
+     */
+    default T lessThan(String attribute, Object value) throws ConnectorException {
+        throw unsupportedOperation("lt");
+    }
+
+    /**
+     * Translates an element match. The condition is passed untranslated because its leaves name
+     * sub-attributes of the element, which most translators resolve differently.
+     *
+     * @param attribute the multi-valued attribute
+     * @param condition the condition on one element
+     * @return the translation
+     * @throws ConnectorException {@link ErrorCode#UNSUPPORTED_OPERATION} if not supported
+     */
+    default T elementMatch(String attribute, SearchFilter condition) throws ConnectorException {
+        throw unsupportedOperation("elementMatch");
+    }
+
+    private static ConnectorException unsupportedOperation(String node) {
+        return new ConnectorException(ErrorCode.UNSUPPORTED_OPERATION, "filter type '" + node + "' is not supported");
     }
 
     private static ConnectorException unsupported(String node) {

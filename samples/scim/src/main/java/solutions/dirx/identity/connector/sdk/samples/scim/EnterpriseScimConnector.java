@@ -23,6 +23,7 @@ import java.util.Map;
 
 import tools.jackson.databind.node.ObjectNode;
 
+import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.CreateRequest;
 import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
 import solutions.dirx.identity.connector.sdk.scim.ScimConnector;
@@ -36,19 +37,20 @@ import solutions.dirx.identity.connector.sdk.scim.ScimConnector;
  * <ul>
  * <li>exposes the object type {@code Account} for the {@code /Users} endpoint, with the core
  * User schema and the enterprise extension ({@code scim.resourceTypes}),</li>
- * <li>presents the extension attributes {@code employeeNumber}, {@code department} and
- * {@code manager} (the id of the manager) under these flat names instead of their
- * schema-qualified names ({@code scim.attributeAliases}),</li>
+ * <li>presents the extension attributes under their schema-qualified names, for example
+ * {@code urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:employeeNumber}; the complex
+ * {@code manager} is a {@link solutions.dirx.identity.connector.sdk.api.model.ComplexValue} with the
+ * sub-attribute {@code value},</li>
  * <li>writes {@code userName} from the identifier ({@code scim.createIdentifierAttribute}).</li>
  * </ul>
  *
  * <pre>
  * scim.resourceTypes          = Account=Users;schema=urn:ietf:params:scim:schemas:core:2.0:User;extensions=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User
- * scim.attributeAliases       = employeeNumber=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:employeeNumber
- *                               department=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department
- *                               manager=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:manager.value
  * scim.createIdentifierAttribute = userName
  * </pre>
+ *
+ * <p>Short names such as {@code employeeNumber} are a matter of the flat projection of the
+ * caller ({@code flat.attributeAliases}), not of the SCIM connector.
  *
  * <p>This subclass only adds logic that is no mapping: it derives {@code displayName} from the
  * given and family name if it is not set.
@@ -65,10 +67,6 @@ public class EnterpriseScimConnector extends ScimConnector {
     /** The configuration properties of the mapping, in addition to the connection settings. */
     public static final Map<String, List<String>> PROPERTIES = Map.of(
             PROP_RESOURCE_TYPES, List.of(ACCOUNT + "=Users;schema=" + USER_SCHEMA + ";extensions=" + ENTERPRISE_SCHEMA),
-            PROP_ATTRIBUTE_ALIASES, List.of(
-                    "employeeNumber=" + ENTERPRISE_SCHEMA + ":employeeNumber",
-                    "department=" + ENTERPRISE_SCHEMA + ":department",
-                    "manager=" + ENTERPRISE_SCHEMA + ":manager.value"),
             PROP_CREATE_IDENTIFIER_ATTRIBUTE, List.of("userName"));
 
     /** Creates an uninitialized connector. */
@@ -77,7 +75,7 @@ public class EnterpriseScimConnector extends ScimConnector {
     }
 
     @Override
-    protected ObjectNode toResource(CreateRequest request) {
+    protected ObjectNode toResource(CreateRequest request) throws ConnectorException {
         ObjectNode resource = super.toResource(request);
         if (!resource.has("displayName") && resource.path("name").isObject()) {
             String given = resource.path("name").path("givenName").asString("");

@@ -62,13 +62,16 @@ class ConnectorTestKitTest {
                 MapConnectorConfiguration.of(Map.of()))) {
             Identifier id = Identifier.of("g1");
             kit.create("group", id, Attribute.of("member", "a", "b"), Attribute.of("cn", "G"));
-            kit.update("group", id, Modification.add("member", "c"), Modification.delete("member", "a"));
+            kit.update("group", id, Modification.add("member", "c"), Modification.removeValues("member", "a"));
+            assertEquals(List.of("b", "c"), kit.read("group", id).orElseThrow().attribute("member")
+                    .orElseThrow().strings());
+            kit.update("group", id, Modification.add("member", "b"));
             assertEquals(List.of("b", "c"), kit.read("group", id).orElseThrow().attribute("member")
                     .orElseThrow().strings());
             ConnectorException e = assertThrows(ConnectorException.class,
-                    () -> kit.update("group", id, Modification.add("member", "b")));
-            assertEquals(ErrorCode.ATTRIBUTE_OR_VALUE_EXISTS, e.getErrorCode());
-            kit.update("group", id, Modification.delete("member"));
+                    () -> kit.update("group", id, Modification.replace("member[value eq \"x\"]", "y")));
+            assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, e.getErrorCode());
+            kit.update("group", id, Modification.remove("member"));
             ConnectorObject group = kit.searchAll(SearchRequest.read("group", id)
                     .withAttributesToGet(java.util.Set.of("CN"))).getFirst();
             assertEquals(1, group.attributes().size());
@@ -113,10 +116,9 @@ class ConnectorTestKitTest {
 
             Identifier id = Identifier.of("b1");
             kit.create("user", id, Attribute.of("photo", new byte[] {1, 2, 3}));
-            ConnectorException dup = assertThrows(ConnectorException.class,
-                    () -> kit.update("user", id, Modification.add("photo", new byte[] {1, 2, 3})));
-            assertEquals(ErrorCode.ATTRIBUTE_OR_VALUE_EXISTS, dup.getErrorCode());
-            kit.update("user", id, Modification.delete("photo", new byte[] {1, 2, 3}));
+            kit.update("user", id, Modification.add("photo", new byte[] {1, 2, 3}));
+            assertEquals(1, kit.read("user", id).orElseThrow().attribute("photo").orElseThrow().values().size());
+            kit.update("user", id, Modification.remove("photo"));
             assertTrue(kit.read("user", id).orElseThrow().attribute("photo").isEmpty());
         }
     }

@@ -22,12 +22,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.math.BigDecimal;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeInfo;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.AttributeType;
+import solutions.dirx.identity.connector.sdk.api.model.Schema.ObjectClassInfo;
 import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -35,10 +40,10 @@ import tools.jackson.databind.node.ObjectNode;
 class JsonAndPagingTest {
 
     @Test
-    void flattensJson() {
+    void convertsJsonToStructuredAttributes() {
         JsonNode node = Json.mapper().readTree("""
                 {"id":"7","userName":"jdoe","active":true,"age":42,"big":12345678901,"score":1.5,
-                 "name":{"givenName":"John","familyName":null},"roles":["a","b"],"empty":[],
+                 "name":{"givenName":"John","familyName":null},"roles":["a","b"],"empty":[],"none":{},
                  "emails":[{"value":"j@x","primary":true}]}
                 """);
         List<Attribute> attrs = Json.toAttributes(node, "id");
@@ -47,44 +52,57 @@ class JsonAndPagingTest {
                 Attribute.of("active", true),
                 Attribute.of("age", 42),
                 Attribute.of("big", 12345678901L),
-                Attribute.of("score", "1.5"),
-                Attribute.of("name.givenName", "John"),
+                Attribute.of("score", new BigDecimal("1.5")),
+                Attribute.of("name", ComplexValue.of("givenName", "John")),
                 Attribute.of("roles", "a", "b"),
-                Attribute.of("emails", "{\"value\":\"j@x\",\"primary\":true}")), attrs);
+                Attribute.of("emails", ComplexValue.of("value", "j@x", "primary", true))), attrs);
     }
 
+    private static final ObjectClassInfo USER = ObjectClassInfo.of("User",
+            AttributeInfo.of("active", AttributeType.BOOLEAN),
+            AttributeInfo.of("roles", AttributeType.STRING).asMultiValued(),
+            AttributeInfo.complex("name", AttributeInfo.of("givenName", AttributeType.STRING),
+                    AttributeInfo.of("familyName", AttributeType.STRING)),
+            AttributeInfo.complex("emails", AttributeInfo.of("value", AttributeType.STRING),
+                    AttributeInfo.of("primary", AttributeType.BOOLEAN)).asMultiValued());
+
     @Test
-    void buildsJson() {
+    void buildsJson() throws ConnectorException {
         ObjectNode o = Json.toObject(List.of(
                 Attribute.of("userName", "jdoe"),
-                Attribute.of("name.givenName", "John"),
+                Attribute.of("active", "true"),
+                Attribute.of("name", ComplexValue.of("givenName", "John")),
                 Attribute.of("roles", "a"),
+                Attribute.of("emails", ComplexValue.of("value", "j@x", "primary", "true")),
                 Attribute.of("password", SecretValue.of("pw")),
-                Attribute.of("tags", "x", "y")), n -> n.equals("roles"));
-        assertEquals("{\"userName\":\"jdoe\",\"name\":{\"givenName\":\"John\"},\"roles\":[\"a\"],"
-                + "\"password\":\"pw\",\"tags\":[\"x\",\"y\"]}", o.toString());
+                Attribute.of("tags", "x", "y")), USER);
+        assertEquals("{\"userName\":\"jdoe\",\"active\":true,\"name\":{\"givenName\":\"John\"},\"roles\":[\"a\"],"
+                + "\"emails\":[{\"value\":\"j@x\",\"primary\":true}],\"password\":\"pw\",\"tags\":[\"x\",\"y\"]}",
+                o.toString());
+        assertEquals("{\"roles\":\"a\",\"name\":{\"givenName\":\"John\"}}", Json.toObject(List.of(
+                Attribute.of("roles", "a"), Attribute.of("name", ComplexValue.of("givenName", "John")))).toString());
+        ConnectorException e = assertThrows(ConnectorException.class,
+                () -> Json.toObject(List.of(Attribute.of("active", "maybe")), USER));
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, e.getErrorCode());
     }
 
     @Test
-    void appliesModifications() {
+    void appliesModifications() throws ConnectorException {
         ObjectNode o = (ObjectNode) Json.mapper().readTree(
-                "{\"mail\":\"a@x\",\"roles\":[\"a\",\"b\"],\"name\":{\"givenName\":\"J\"}}");
+                "{\"mail\":\"a@x\",\"roles\":[\"a\",\"b\"],\"name\":{\"givenName\":\"J\"},\"keep\":1.50}");
         Json.apply(o, List.of(
                 Modification.replace("mail", "b@x"),
                 Modification.add("displayName", "Alice"),
                 Modification.add("roles", "b", "c"),
-                Modification.delete("roles", "a"),
-                Modification.delete("name.givenName"),
-                Modification.replace("name.familyName", "Doe")), n -> n.equals("roles"));
-        assertEquals(
-                "{\"mail\":\"b@x\",\"roles\":[\"b\",\"c\"],\"name\":{\"familyName\":\"Doe\"},\"displayName\":\"Alice\"}",
-                o.toString());
-        assertThrows(IllegalArgumentException.class,
-                () -> Json.apply(Json.object(), List.of(Modification.replace(".", "x")), n -> false));
-        assertThrows(IllegalArgumentException.class,
-                () -> Json.toObject(List.of(Attribute.of("a..b", "x"))));
+                Modification.removeValues("roles", "a"),
+                Modification.remove("name.givenName"),
+                Modification.replace("name.familyName", "Doe")), USER);
+        assertEquals("{\"mail\":\"b@x\",\"roles\":[\"b\",\"c\"],\"name\":{\"familyName\":\"Doe\"},\"keep\":1.5,"
+                + "\"displayName\":\"Alice\"}", o.toString());
+        ConnectorException e = assertThrows(ConnectorException.class,
+                () -> Json.apply(o, List.of(Modification.replace("roles[value eq \"x\"]", "y")), USER));
+        assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, e.getErrorCode());
     }
-
     @Test
     void pageCookiesRoundTrip() throws Exception {
         assertEquals(40, PageCookies.offset(PageCookies.ofOffset(40), 0));

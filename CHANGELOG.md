@@ -8,12 +8,40 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `scim`: user-side group membership. `groups` and `groups.value` (group ids) of a User are
-  written as one `PATCH` of `members` per changed group (`add` of `[{"value": userId}]`,
-  `remove` of `members[value eq "userId"]`) on the endpoint of the core Group resource type;
-  on create after the user exists, for `REPLACE` and value-less `DELETE` compared with the
-  user's current `groups`. A failed group update reports the changed and unchanged group ids;
-  applied updates are not rolled back.
+- `api`: protocol-neutral structured attribute model (ADR 0001). `ComplexValue` for complex
+  attributes; scalar types `BigDecimal` and `Instant`; `AttributeInfo` with sub-attributes,
+  canonical values and `caseExact`, and the types `DECIMAL`, `DATE_TIME` and `COMPLEX`;
+  `AttributePath` in RFC 7644 path notation (`attr`, `attr.sub`, `attr[filter]`,
+  `attr[filter].sub`, optional URN prefix); typed filter values and the filter nodes
+  `ElementMatch`, `NotEquals`, `GreaterThan` and `LessThan`.
+- `api`: shared helpers with one set of matching rules: `ValueConversion` (string `"true"` to
+  boolean, scalar to `{value}`, failures as `SCHEMA_VIOLATION` without the value),
+  `ModificationApplier` (RFC 7644 section 3.5.2 including `primary` reset and mutability),
+  `FilterEvaluator` with schema, `AttributeProjection` for `attr.sub` in `attributesToGet`, and
+  `StructureCheck` for connectors whose target stores only scalars.
+- `flat`: new module `dirx-dxi-connector-sdk-flat`. `FlatProjection` converts between the
+  structured model and flat names (`name.givenName`, `emails@work`, `addresses@work.locality`,
+  `members.value`, JSON object strings, `urn:…:User.department`, hints `{b}`, `{n}`, `{s}`) in
+  both directions, for hosts and flat-storage connectors. `FlatModification` carries DSML update
+  semantics; `requiredAttributes` names the current values an update needs. Properties
+  `flat.attributeAliases` (replaces `scim.attributeAliases`) and `flat.jsonAttributes`.
+- `test`: `InMemoryConnector` with an optional `Schema`; contract cases for complex and
+  multi-valued attributes, selectors and `primary` reset, which run when the connector's schema
+  matches the fixture `ConnectorContractTests.structuredSchema`.
+- `jdbc`: `jdbc.attributeColumns` (sub-attributes of single-valued complex attributes in
+  main-table columns, column renames) and `jdbc.childTables` (multi-valued complex or `:scalar`
+  attributes in child tables). Filters on child attributes become `EXISTS` subqueries; updates
+  run in one transaction.
+- `scim`: `scim.valuePathPatch=native|replaceAttribute` (replaces `scim.typedReplace`).
+  `replaceAttribute` reads the resource once, applies the update with `ModificationApplier` and
+  sends one PATCH with a `replace` (or `remove`) of the final value per touched attribute, with
+  `If-Match` when an `ETag` was read; nothing is sent if a modification fails.
+- `scim`: user-side group membership. `groups` of a User (`{value=<group id>}` elements or plain
+  ids) is written as one `PATCH` of `members` per changed group on the endpoint of the core
+  Group resource type: ADD and REPLACE, REMOVE of `groups`, and REMOVE of
+  `groups[value eq "<id>" or …]`; other paths fail with `INVALID_REQUEST`. On create this
+  happens after the user exists. A failed group update reports the changed and unchanged group
+  ids; applied updates are not rolled back.
 - `rest`: redacted wire logging through `System.Logger` (`RestClient.Builder.logger`):
   `DEBUG` logs method, URL without query values, status and duration; `TRACE` logs headers
   and bodies when `rest.logBodies=true`, truncated to `rest.logMaxBodyBytes` (default 4096).
@@ -24,46 +52,44 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   specific media type.
 - `scim`: `scim.contentType` property to fall back to `application/json` for providers that
   reject the SCIM media type.
-- `scim`: `ScimPath`, the attribute naming grammar shared by schema, read, write and filter
-  code: `attr`, `attr.sub`, `attr@type[.sub]`, `urn:...:attr[.sub]` and value hints
-  `{b}`, `{n}`, `{s}`. Extension names written as `urn::attr` or `urn.attr` are normalized
-  to `urn:attr`; names that could inject filter or PATCH syntax are rejected.
 - `scim`: schema model (`ScimSchemaModel`, `ScimAttributeDefinition`, `ScimResourceType`)
   built from the RFC 7643 core User, Group and EnterpriseUser definitions shipped in the jar,
   schema discovery (`scim.discovery=lazy|init|off`, default `lazy`: `GET /ResourceTypes` and
   `GET /Schemas` once per connector instance, falling back to the built-in definitions on
   failure), RFC 7643 definitions in `scim.schemaDefinitions` (inline JSON or file path) and
   attribute type overrides in `scim.attributeTypes` (`name=type`). New protected hooks
-  `schemaModel()` and `resolve(objectType, name)`.
-- `scim`: `ScimConnector` implements `SchemaOp` and reports the attributes of the schema model
-  under their mapping names (`emails`, `emails.value`, `emails@work`, `urn:…:department`), with
-  types, multi-valued, required and mutability flags.
-- `scim`: mapping-driven write path. Create, PUT and PATCH accept typed names
-  (`emails@work`, `addresses@home.locality`), sub-attributes of multi-valued complex attributes
-  (`emails.value`, `members.value`) and extension names (`urn:…:employeeNumber`,
-  `urn:…:manager.value`); names of the same type merge into one element, extension attributes
-  go into the extension object and its URI into `schemas`. Typed ADD is sent as `add` of a new
-  element, typed REPLACE as `replace` on `emails[type eq "work"].value`, or with
-  `scim.typedReplace=removeAdd` as `remove` plus `add` for providers that answer `noTarget`.
+  `schemaModel()` and `resolve(objectType, AttributePath)`.
+- `scim`: `ScimConnector` implements `SchemaOp` and reports complex attributes with
+  sub-attributes, canonical values and `caseExact`, and extension attributes under their
+  qualified names, with types, multi-valued, required and mutability flags.
 - `scim`: `scim.strictSchema=true` rejects attributes unknown to the schema model, and
   `scim.inferValueTypes=true` sends values of unknown attributes that look like booleans or
   numbers as JSON booleans and numbers.
-- `scim`: `ScimFilterTranslator(Function<String, ScimPath>, Predicate<ScimPath>)` resolves
-  filter attribute names: typed names become value paths
-  (`emails[type eq "work" and value eq "x"]`), extension names are normalized to `urn:…:attr`,
-  and hints `{b}`/`{n}` write values unquoted. New protected hook
-  `filterTranslator(objectType)` resolves names and value types per object type.
 - `scim`: `scim.resourceTypes` defines object types by resource type
   (`Account=Users;schema=urn:…:core:2.0:User;extensions=urn:…:enterprise:2.0:User`, also
   `requiredExtensions=`), overriding discovered and defined resource types of the same name.
-- `scim`: `scim.attributeAliases` (`department=urn:…:enterprise:2.0:User:department`) maps
-  simple names to attribute names on write, read, in filters, requested attributes and the
-  other attribute properties; a name built from an alias keeps its type, sub-attribute and hint
-  (`workMail.primary` for `workMail=emails@work`). `ScimSchemaModel.Builder.alias` and
-  `ScimSchemaModel.readName` expose them.
 
 ### Changed
 
+- `api` (incompatible, 1.x is unreleased): `Modification` has RFC 7644 semantics with
+  `Operation { ADD, REPLACE, REMOVE }` and an `AttributePath`. `DELETE` is gone: REMOVE takes no
+  values, and `Modification.removeValues(attribute, values…)` removes specific values with a
+  selector. ADD of a present value and REMOVE with an unmatched selector change nothing; ADD or
+  REPLACE with an unmatched selector fail with `NO_SUCH_ATTRIBUTE`. Filter comparison values
+  are typed.
+- `scim`: input and output are the structured model. Complex attributes are `ComplexValue`s,
+  extension attributes use qualified names (`urn:…:enterprise:2.0:User:department`), and
+  values are converted to the schema types (`"true"` becomes `true`); values that do not fit
+  fail with `SCHEMA_VIOLATION` before a request is sent, naming the attribute but not the value.
+  Flat names (`emails@work`, `name.givenName` as attribute name, hints) are no longer accepted;
+  hosts that use them go through `flat`.
+- `scim`: each update is one PATCH request with one operation per modification and RFC 7644
+  paths (`emails[type eq "work"].value`); `noTarget` maps to `NO_SUCH_ATTRIBUTE`. PUT updates
+  apply the modifications with `ModificationApplier` and send `If-Match` when an `ETag` was read.
+- `scim`: filters render sub-attribute paths, qualified names and `ElementMatch` as value
+  paths, with `ne`, `gt` and `lt` as native operators and literals converted by schema type.
+- `scim`: `scim.attributeAliases` and `scim.typedReplace` are rejected with `CONFIGURATION`
+  and a message naming `flat.attributeAliases` and `scim.valuePathPatch`.
 - `scim`: request bodies are sent as `application/scim+json` (RFC 7644, section 8.1) with
   `Accept: application/scim+json, application/json`.
 - `scim`: malformed list responses (non-array `Resources`, resources without a string `id`,
@@ -71,33 +97,25 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `totalResults > 0`) fail with `malformed SCIM response` instead of being truncated silently.
 - `scim`: endpoints, `schemas` URIs and multi-valued attributes come from the schema model.
   `scim.multiValuedAttributes` now adds to the multi-valued attributes of the model instead of
-  replacing the defaults. Without `scim.nonStringAttributes`, filter values of boolean, integer
-  and decimal attributes of the model are written unquoted (previously only `active`).
-- `scim`: values are written with the types of the schema model: boolean, integer and decimal
-  attributes as JSON booleans and numbers (`"true"` becomes `true`), date-time and binary
-  values are validated, plain values of complex attributes become `{"value": …}` (e.g. group
-  `members`). Invalid values fail with `INVALID_REQUEST` before a request is sent; the message
-  names the attribute but not the value. `{s}` keeps a value a string (`employeeNumber{s}`).
-- `scim`: PUT updates keep unmapped sub-attributes of typed elements (e.g. `primary`) and drop
-  extension URIs from `schemas` when the extension object becomes empty.
-- `scim`: resources are read with the names the write path accepts instead of
-  `Json.toAttributes` names: typed elements as `emails@work` and `addresses@home.locality`
-  (previously JSON object strings under `emails`), untyped elements and references as
-  `emails.value` and `members.value`, extension attributes as `urn:…:employeeNumber`
-  (previously `urn:….User.employeeNumber`-style dotted names). Elements are returned as JSON
-  object strings under the bare name (`emails`) only if that name is requested explicitly.
-  Requested attributes are translated for the `attributes` parameter (`emails@work` becomes
-  `emails`) and matched by canonical name.
-- `samples/scim`: the enterprise sample is configuration only (`scim.resourceTypes`,
-  `scim.attributeAliases`, `scim.createIdentifierAttribute`, see
-  `EnterpriseScimConnector.PROPERTIES`); the subclass only derives `displayName`. The
-  `manager` alias now addresses `manager.value` as defined by RFC 7643. The contract tests run
-  against the generic `ScimConnector` with this configuration.
+  replacing the defaults.
 - `scim`: `groups` of a User is no longer sent to `/Users`, where providers reject or ignore
-  it; it is translated into Group `PATCH` requests. PUT updates of users omit the read-only
-  `groups`.
+  it; it is translated into Group `PATCH` requests. The reported schema keeps `groups`
+  read-only.
 - `scim`: schema discovery adds up to two GET requests per connector instance; set
   `scim.discovery=off` for providers whose `/Schemas` returns invalid data.
+- `rest`: `Json.toAttributes` maps JSON objects to `ComplexValue`s and arrays of objects to
+  multi-valued `ComplexValue`s; `Json.toObject` converts values with the schema.
+- `jdbc`: REMOVE of a column is unconditional (the value-conditional DELETE is gone); values
+  are converted to the column types, including `BigDecimal` and `Instant` (timestamps in UTC).
+- `samples/scim`: the enterprise sample is configuration only (`scim.resourceTypes`,
+  `scim.createIdentifierAttribute`, see `EnterpriseScimConnector.PROPERTIES`) and uses the
+  qualified extension names; `manager` is a `ComplexValue` with `value`. The subclass only
+  derives `displayName`.
+- `samples/csv`: column names are flat names mapped with `flat`; `csv.jsonColumns` lists columns
+  with JSON object strings. Plain column names that contain `.` or `@` must be renamed. A write
+  that the columns cannot represent fails with `SCHEMA_VIOLATION` and leaves the file unchanged.
+- `template`: rejects structured input with `StructureCheck` and applies modifications with
+  RFC 7644 semantics.
 - Relicensed the SDK, connector template and samples from Apache-2.0 to
   AGPL-3.0-only. Third-party components retain their original licenses.
 

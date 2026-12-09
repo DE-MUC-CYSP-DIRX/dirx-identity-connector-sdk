@@ -59,6 +59,7 @@ sdkModule("test")
 sdkModule("rest")
 sdkModule("scim")
 sdkModule("jdbc")
+sdkModule("flat")
 
 // Sample connectors (not published); see samples/README.md.
 listOf("csv", "rest", "scim", "jdbc").forEach { sample ->

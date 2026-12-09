@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.RetryableConnectorException;
+import solutions.dirx.identity.connector.sdk.api.model.ComplexValue;
 import solutions.dirx.identity.connector.sdk.api.model.Filters;
 import solutions.dirx.identity.connector.sdk.api.model.Modification;
 import solutions.dirx.identity.connector.sdk.rest.RestResponse;
@@ -40,7 +41,9 @@ import tools.jackson.databind.JsonNode;
 
 class ScimHelpersTest {
 
-    private final ScimFilterTranslator translator = new ScimFilterTranslator(Set.of("active")::contains);
+    private final ScimFilterTranslator translator = new ScimFilterTranslator(
+            ScimSchemaModel.builtIn().toBuilder().nonStringAttributes(List.of("active")).build(), "User");
+    private final ScimFilterTranslator typed = new ScimFilterTranslator(ScimSchemaModel.builtIn(), "User");
 
     @Test
     void translatesFilters() throws ConnectorException {
@@ -50,25 +53,62 @@ class ScimHelpersTest {
                 translator.translate(Filters.and(Filters.startsWith("userName", "j"), Filters.not(Filters.present("title")))));
         assertEquals("(emails.value ew \"@x.com\" or displayName co \"x\")",
                 translator.translate(Filters.or(Filters.endsWith("emails.value", "@x.com"), Filters.contains("displayName", "x"))));
-        assertEquals("meta.lastModified ge \"2024-01-01\"", translator.translate(Filters.ge("meta.lastModified", "2024-01-01")));
+        assertEquals("meta.lastModified ge \"2024-01-01T00:00:00Z\"",
+                translator.translate(Filters.ge("meta.lastModified", "2024-01-01T00:00:00Z")));
         ConnectorException e = assertThrows(ConnectorException.class, () -> translator.translate(Filters.approx("a", "b")));
         assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
     }
 
     @Test
+    void translatesNativeOperatorsWithTypedLiterals() throws ConnectorException {
+        assertEquals("not(userName eq \"x\")", typed.translate(Filters.not(Filters.eq("userName", "x"))));
+        assertEquals("userName ne \"x\"", typed.notEqualTo("userName", "x"));
+        assertEquals("active eq true", typed.translate(Filters.eq("active", "TRUE")));
+        assertEquals("meta.lastModified gt \"2024-01-01T00:00:00Z\"",
+                typed.translate(Filters.gt("meta.lastModified", java.time.Instant.parse("2024-01-01T00:00:00Z"))));
+        assertEquals("meta.created lt \"2024-01-01T00:00:00Z\"",
+                typed.translate(Filters.lt("meta.created", "2024-01-01T00:00:00Z")));
+        assertEquals("userName eq \"x\"",
+                typed.translate(Filters.eq("urn:ietf:params:scim:schemas:core:2.0:User:userName", "x")));
+        ConnectorException e = assertThrows(ConnectorException.class,
+                () -> typed.translate(Filters.eq("active", "maybe")));
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, e.getErrorCode());
+    }
+
+    @Test
+    void rendersLiteralsOfUnknownAttributesByTheirJavaType() throws ConnectorException {
+        assertEquals("x-flag eq true", typed.translate(Filters.eq("x-flag", Boolean.TRUE)));
+        assertEquals("x-count gt 5", typed.translate(Filters.gt("x-count", 5)));
+        assertEquals("x-name eq \"true\"", typed.translate(Filters.eq("x-name", "true")));
+        assertEquals("x-flag eq false", translator.translate(Filters.eq("x-flag", Boolean.FALSE)));
+    }
+
+    @Test
+    void translatesElementMatchAsValuePath() throws ConnectorException {
+        assertEquals("emails[(type eq \"work\" and value co \"@x.com\")]", typed.translate(Filters.elementMatch("emails",
+                Filters.and(Filters.eq("type", "work"), Filters.contains("value", "@x.com")))));
+        assertEquals("emails[primary eq true]", typed.translate(Filters.elementMatch("emails",
+                Filters.eq("primary", "true"))));
+        ConnectorException e = assertThrows(ConnectorException.class, () -> typed.translate(Filters.elementMatch(
+                "emails", Filters.elementMatch("x", Filters.present("y")))));
+        assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
+        assertEquals("emails[type eq \"work\"].value",
+                typed.path(solutions.dirx.identity.connector.sdk.api.model.AttributePath.parse(
+                        "emails[type eq \"work\"].value")));
+    }
+
+    @Test
     void rejectsNonStringFilterInjectionAndInvalidAttributes() {
-        assertThrows(IllegalArgumentException.class,
-                () -> translator.translate(Filters.eq("active", "true or userName pr")));
-        assertThrows(IllegalArgumentException.class,
-                () -> translator.translate(Filters.eq("userName\" or active eq true --", "x")));
-        assertThrows(IllegalArgumentException.class,
-                () -> translator.present("bad attr"));
-        for (String path : List.of("urn:example:bad%2:department", "urn:example:x) or (active:department",
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, assertThrows(ConnectorException.class,
+                () -> translator.translate(Filters.eq("active", "true or userName pr"))).getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST, assertThrows(ConnectorException.class,
+                () -> translator.translate(Filters.eq("userName\" or active eq true --", "x"))).getErrorCode());
+        assertThrows(ConnectorException.class, () -> translator.present("bad attr"));
+        for (String path : List.of("urn:example:x) or (active:department",
                 "urn:example:x:bad.name.extra", "urn:example:x:bad%20name", "relative:department")) {
-            assertThrows(IllegalArgumentException.class, () -> translator.present(path));
+            assertThrows(ConnectorException.class, () -> translator.present(path), path);
         }
-        assertThrows(IllegalArgumentException.class,
-                () -> translator.substring("userName", null, List.of(), null));
+        assertThrows(Exception.class, () -> translator.substring("userName", null, List.of(), null));
     }
 
     @Test
@@ -78,8 +118,8 @@ class ScimHelpersTest {
                         "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department", "Eng")));
         assertEquals("urn:example:scim:schemas:HR+Data%20Team:2.0:User:department.name pr",
                 translator.present("urn:example:scim:schemas:HR+Data%20Team:2.0:User:department.name"));
-        assertEquals("https://example.com/schema%2Bv1:department eq \"Eng\"",
-                translator.translate(Filters.eq("https://example.com/schema%2Bv1:department", "Eng")));
+        assertEquals(ErrorCode.INVALID_REQUEST, assertThrows(ConnectorException.class, () -> translator.translate(
+                Filters.eq("https://example.com/schema%2Bv1:department", "Eng"))).getErrorCode());
     }
 
     @Test
@@ -99,7 +139,7 @@ class ScimHelpersTest {
     }
 
     @Test
-    void scimConnectorPagesWithoutTotalResultsAndSkipsEmptyPatch() throws Exception {
+    void scimConnectorPagesWithoutTotalResultsAndSkipsEmptyUpdates() throws Exception {
         java.util.concurrent.atomic.AtomicInteger patchCount = new java.util.concurrent.atomic.AtomicInteger();
         com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
                 new java.net.InetSocketAddress("127.0.0.1", 0), 0);
@@ -159,7 +199,7 @@ class ScimHelpersTest {
             connector.update(new solutions.dirx.identity.connector.sdk.api.UpdateRequest(
                     "User",
                     solutions.dirx.identity.connector.sdk.api.model.Identifier.of("1"),
-                    List.of(Modification.add("emails"))));
+                    List.of()));
             assertEquals(0, patchCount.get());
         } finally {
             server.stop(0);
@@ -167,27 +207,49 @@ class ScimHelpersTest {
     }
 
     @Test
-    void buildsPatchOperations() {
+    void buildsPatchOperations() throws ConnectorException {
+        ScimSchemaModel model = ScimSchemaModel.builtIn();
         JsonNode body = ScimPatch.build(List.of(
                 Modification.replace("displayName", "New"),
-                Modification.replace("title"),
-                Modification.add("emails", "{\"value\":\"a@x.com\",\"type\":\"work\"}"),
-                Modification.delete("members", "1", "2"),
-                Modification.delete("nickName", "x")), Set.of("emails", "members")::contains);
+                Modification.remove("title"),
+                Modification.add("emails", ComplexValue.of("value", "a@x.com", "type", "work")),
+                Modification.replace("active", "true"),
+                Modification.replace("name.givenName", "G"),
+                Modification.replace("emails[type eq \"work\"].value", "b@x.com"),
+                Modification.replace("emails[type eq \"home\"]", ComplexValue.of("value", "h@x.com")),
+                Modification.remove("emails[type eq \"work\"]"),
+                Modification.replace("urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:manager", "42"),
+                Modification.add("x509Certificates", ComplexValue.of("value", new byte[] {1, 2}))), model, "User");
 
         assertEquals(ScimPatch.PATCH_OP_SCHEMA, body.path("schemas").get(0).asString());
         JsonNode ops = body.path("Operations");
-        assertEquals(6, ops.size());
-        assertEquals("replace", ops.get(0).path("op").asString());
-        assertEquals("New", ops.get(0).path("value").asString());
-        assertEquals("remove", ops.get(1).path("op").asString());
-        assertEquals("title", ops.get(1).path("path").asString());
-        assertTrue(ops.get(2).path("value").isArray());
-        assertEquals("work", ops.get(2).path("value").get(0).path("type").asString());
-        assertEquals("members[value eq \"1\"]", ops.get(3).path("path").asString());
-        assertEquals("members[value eq \"2\"]", ops.get(4).path("path").asString());
-        assertEquals("nickName", ops.get(5).path("path").asString());
-        assertFalse(ops.get(5).has("value"));
+        assertEquals(10, ops.size());
+        assertEquals("{\"op\":\"replace\",\"path\":\"displayName\",\"value\":\"New\"}", ops.get(0).toString());
+        assertEquals("{\"op\":\"remove\",\"path\":\"title\"}", ops.get(1).toString());
+        assertEquals("{\"op\":\"add\",\"path\":\"emails\",\"value\":[{\"value\":\"a@x.com\",\"type\":\"work\"}]}",
+                ops.get(2).toString());
+        assertEquals("{\"op\":\"replace\",\"path\":\"active\",\"value\":true}", ops.get(3).toString());
+        assertEquals("{\"op\":\"replace\",\"path\":\"name.givenName\",\"value\":\"G\"}", ops.get(4).toString());
+        assertEquals("{\"op\":\"replace\",\"path\":\"emails[type eq \\\"work\\\"].value\",\"value\":\"b@x.com\"}",
+                ops.get(5).toString());
+        assertEquals("{\"op\":\"replace\",\"path\":\"emails[type eq \\\"home\\\"]\",\"value\":{\"value\":\"h@x.com\"}}",
+                ops.get(6).toString());
+        assertEquals("{\"op\":\"remove\",\"path\":\"emails[type eq \\\"work\\\"]\"}", ops.get(7).toString());
+        assertEquals("{\"op\":\"replace\",\"path\":\"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:manager\","
+                + "\"value\":{\"value\":\"42\"}}", ops.get(8).toString());
+        assertEquals("[{\"value\":\"AQI=\"}]", ops.get(9).path("value").toString());
+
+        JsonNode group = ScimPatch.build(List.of(Modification.removeValues("members", "1", "2")), model, "Group");
+        assertEquals("members[(value eq \"1\" or value eq \"2\")]",
+                group.path("Operations").get(0).path("path").asString());
+
+        assertEquals(ErrorCode.INVALID_REQUEST, assertThrows(ConnectorException.class, () -> ScimPatch.build(
+                List.of(Modification.replace("displayName", "a", "b")), model, "User")).getErrorCode());
+        assertEquals(ErrorCode.INVALID_REQUEST, assertThrows(ConnectorException.class, () -> ScimPatch.build(
+                List.of(Modification.replace("emails[type eq \"work\"]", ComplexValue.of("value", "a"),
+                        ComplexValue.of("value", "b"))), model, "User")).getErrorCode());
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, assertThrows(ConnectorException.class, () -> ScimPatch.build(
+                List.of(Modification.replace("active", "maybe")), model, "User")).getErrorCode());
     }
 
     @Test
