@@ -93,6 +93,150 @@ public final class ScimPatch {
     }
 
     /**
+     * Builds a PATCH request body from mapping names (see {@link ScimPath}), with values
+     * converted by the schema model:
+     * <ul>
+     *   <li>typed names ({@code emails@work}): ADD becomes {@code add} on {@code emails} with
+     *       <code>[{"type":"work","value":…}]</code>; REPLACE becomes {@code replace} on
+     *       {@code emails[type eq "work"].value}, or with {@code removeAdd} a {@code remove} on
+     *       {@code emails[type eq "work"]} followed by the {@code add}; REPLACE and DELETE without
+     *       values remove the element, DELETE with values the elements with the value;</li>
+     *   <li>the {@code value} sub-attribute of multi-valued complex attributes
+     *       ({@code members.value}) addresses the elements: values are sent as
+     *       <code>[{"value":…}]</code>, deleted values as {@code members[value eq "…"]};</li>
+     *   <li>other names are sent with their attribute path, extension attributes qualified
+     *       with the schema URI.</li>
+     * </ul>
+     *
+     * @param modifications the modifications
+     * @param writer        resolves names and converts values
+     * @param removeAdd     whether REPLACE of typed names removes and adds the element
+     * @return the request body
+     * @throws IllegalArgumentException if a name or value is invalid
+     */
+    static ObjectNode build(List<Modification> modifications, ScimResourceWriter writer, boolean removeAdd) {
+        ObjectNode body = Json.object();
+        body.putArray("schemas").add(PATCH_OP_SCHEMA);
+        ArrayNode ops = body.putArray("Operations");
+        for (Modification m : modifications) {
+            ScimPath path = writer.path(m.attributeName());
+            List<JsonNode> values = m.values().stream().filter(java.util.Objects::nonNull)
+                    .map(v -> writer.convert(path, v)).toList();
+            if (path.isTyped()) {
+                typed(ops, m.operation(), path, values, removeAdd);
+            } else if (path.subAttribute() != null && writer.isMultiValued(path.parent())) {
+                elements(ops, m.operation(), path, values);
+            } else {
+                plain(ops, m.operation(), path, values, writer.isMultiValued(path));
+            }
+        }
+        return body;
+    }
+
+    private static void typed(ArrayNode ops, Modification.Operation operation, ScimPath path, List<JsonNode> values,
+                              boolean removeAdd) {
+        String sub = java.util.Objects.requireNonNull(path.valueSubAttribute());
+        String explicit = path.subAttribute() == null ? "" : "." + path.subAttribute();
+        if (values.isEmpty()) {
+            if (operation != Modification.Operation.ADD) {
+                op(ops, "remove", path.elementPath() + explicit);
+            }
+            return;
+        }
+        switch (operation) {
+            case ADD -> op(ops, "add", path.attributePath()).set("value", element(path, sub, values));
+            case REPLACE -> {
+                if (removeAdd) {
+                    op(ops, "remove", path.elementPath());
+                    op(ops, "add", path.attributePath()).set("value", element(path, sub, values));
+                } else {
+                    op(ops, "replace", path.patchPath()).set("value", single(path, values));
+                }
+            }
+            case DELETE -> values.forEach(v -> op(ops, "remove", path.valuePath(sub, literal(v)) + explicit));
+            default -> throw new IllegalStateException("unexpected operation " + operation);
+        }
+    }
+
+    private static ArrayNode element(ScimPath path, String sub, List<JsonNode> values) {
+        ArrayNode array = Json.mapper().createArrayNode();
+        ObjectNode element = array.addObject();
+        element.put("type", path.type());
+        element.set(sub, single(path, values));
+        return array;
+    }
+
+    private static JsonNode single(ScimPath path, List<JsonNode> values) {
+        if (values.size() != 1) {
+            throw new IllegalArgumentException("SCIM attribute '" + path.canonicalName() + "' takes a single value");
+        }
+        return values.getFirst();
+    }
+
+    private static void elements(ArrayNode ops, Modification.Operation operation, ScimPath path,
+                                 List<JsonNode> values) {
+        String sub = java.util.Objects.requireNonNull(path.subAttribute());
+        boolean value = sub.equalsIgnoreCase("value");
+        String attribute = path.parent().attributePath();
+        if (values.isEmpty()) {
+            if (operation != Modification.Operation.ADD) {
+                op(ops, "remove", value ? attribute : path.attributePath());
+            }
+            return;
+        }
+        switch (operation) {
+            case ADD, REPLACE -> {
+                String op = operation == Modification.Operation.ADD ? "add" : "replace";
+                if (value) {
+                    ArrayNode array = Json.mapper().createArrayNode();
+                    values.forEach(v -> array.addObject().set("value", v));
+                    op(ops, op, attribute).set("value", array);
+                } else {
+                    op(ops, op, path.attributePath()).set("value", values.size() == 1 ? values.getFirst()
+                            : Json.mapper().createArrayNode().addAll(values));
+                }
+            }
+            case DELETE -> values.forEach(v -> op(ops, "remove",
+                    path.parent().valuePath(sub, literal(v)) + (value ? "" : "." + sub)));
+            default -> throw new IllegalStateException("unexpected operation " + operation);
+        }
+    }
+
+    private static void plain(ArrayNode ops, Modification.Operation operation, ScimPath path, List<JsonNode> values,
+                              boolean multi) {
+        String attribute = path.attributePath();
+        if (values.isEmpty()) {
+            if (operation != Modification.Operation.ADD) {
+                op(ops, "remove", attribute);
+            }
+            return;
+        }
+        JsonNode value = !multi && values.size() == 1 ? values.getFirst()
+                : Json.mapper().createArrayNode().addAll(values);
+        switch (operation) {
+            case ADD -> op(ops, "add", attribute).set("value", value);
+            case REPLACE -> op(ops, "replace", attribute).set("value", value);
+            case DELETE -> {
+                if (multi) {
+                    values.forEach(v -> op(ops, "remove", path.valuePath("value", literal(v))));
+                } else {
+                    op(ops, "remove", attribute);
+                }
+            }
+            default -> throw new IllegalStateException("unexpected operation " + operation);
+        }
+    }
+
+    /** Renders a value as filter literal; complex values by their {@code value} sub-attribute. */
+    private static String literal(JsonNode value) {
+        JsonNode v = value.isObject() && value.has("value") ? value.get("value") : value;
+        if (v.isString()) {
+            return ScimFilterTranslator.quote(v.asString());
+        }
+        return v.isValueNode() ? v.toString() : ScimFilterTranslator.quote(v.toString());
+    }
+
+    /**
      * Tells whether a PATCH body built by {@link #build} contains at least one operation.
      *
      * @param patch the PATCH request body

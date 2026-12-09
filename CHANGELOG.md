@@ -26,6 +26,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `scim`: `ScimConnector` implements `SchemaOp` and reports the attributes of the schema model
   under their mapping names (`emails`, `emails.value`, `emails@work`, `urn:…:department`), with
   types, multi-valued, required and mutability flags.
+- `scim`: mapping-driven write path. Create, PUT and PATCH accept typed names
+  (`emails@work`, `addresses@home.locality`), sub-attributes of multi-valued complex attributes
+  (`emails.value`, `members.value`) and extension names (`urn:…:employeeNumber`,
+  `urn:…:manager.value`); names of the same type merge into one element, extension attributes
+  go into the extension object and its URI into `schemas`. Typed ADD is sent as `add` of a new
+  element, typed REPLACE as `replace` on `emails[type eq "work"].value`, or with
+  `scim.typedReplace=removeAdd` as `remove` plus `add` for providers that answer `noTarget`.
+- `scim`: `scim.strictSchema=true` rejects attributes unknown to the schema model, and
+  `scim.inferValueTypes=true` sends values of unknown attributes that look like booleans or
+  numbers as JSON booleans and numbers.
 
 ### Changed
 
@@ -38,6 +48,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `scim.multiValuedAttributes` now adds to the multi-valued attributes of the model instead of
   replacing the defaults. Without `scim.nonStringAttributes`, filter values of boolean, integer
   and decimal attributes of the model are written unquoted (previously only `active`).
+- `scim`: values are written with the types of the schema model: boolean, integer and decimal
+  attributes as JSON booleans and numbers (`"true"` becomes `true`), date-time and binary
+  values are validated, plain values of complex attributes become `{"value": …}` (e.g. group
+  `members`). Invalid values fail with `INVALID_REQUEST` before a request is sent; the message
+  names the attribute but not the value. `{s}` keeps a value a string (`employeeNumber{s}`).
+- `scim`: PUT updates keep unmapped sub-attributes of typed elements (e.g. `primary`) and drop
+  extension URIs from `schemas` when the extension object becomes empty.
 - `scim`: schema discovery adds up to two GET requests per connector instance; set
   `scim.discovery=off` for providers whose `/Schemas` returns invalid data.
 - Relicensed the SDK, connector template and samples from Apache-2.0 to

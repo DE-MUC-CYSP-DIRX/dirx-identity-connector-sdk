@@ -25,7 +25,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
@@ -62,12 +61,19 @@ import solutions.dirx.identity.connector.sdk.rest.RestRequest;
 import solutions.dirx.identity.connector.sdk.rest.RestResponse;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
  * A generic SCIM 2.0 connector (RFC 7643/7644). It can be used as is or subclassed to adapt
  * it to a specific service provider.
+ *
+ * <p>Attribute names follow the grammar of {@link ScimPath}: {@code userName},
+ * {@code name.givenName}, typed values such as {@code emails@work} or
+ * {@code addresses@home.locality}, and extension attributes qualified with the schema URI
+ * ({@code urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:employeeNumber}). Values are
+ * written with the types of the schema model: booleans and numbers as JSON booleans and numbers,
+ * complex values as JSON objects (JSON object strings, or plain values for the {@code value}
+ * sub-attribute). Invalid values are rejected with {@link ErrorCode#INVALID_REQUEST}.
  *
  * <p>Objects are identified by the SCIM {@code id}. Resources are mapped to attributes with
  * {@link Json#toAttributes}: nested attributes get dotted names (e.g. {@code name.givenName}),
@@ -100,6 +106,17 @@ import tools.jackson.databind.node.ObjectNode;
  * <tr><td>{@value #PROP_NON_STRING}</td><td>boolean and number attributes of the schema model</td>
  *     <td>attributes whose filter values are written unquoted (booleans, numbers); replaces the
  *         types of the schema model for filters</td></tr>
+ * <tr><td>{@value #PROP_STRICT_SCHEMA}</td><td>{@code false}</td>
+ *     <td>reject attributes that are unknown to the schema model with
+ *         {@link ErrorCode#INVALID_REQUEST} instead of sending them as given</td></tr>
+ * <tr><td>{@value #PROP_INFER_VALUE_TYPES}</td><td>{@code false}</td>
+ *     <td>send values of unknown attributes that look like booleans or numbers as JSON booleans
+ *         and numbers instead of strings</td></tr>
+ * <tr><td>{@value #PROP_TYPED_REPLACE}</td><td>{@code filter}</td>
+ *     <td>PATCH of a REPLACE of a typed name ({@code emails@work}): {@code filter} replaces
+ *         {@code emails[type eq "work"].value}; {@code removeAdd} removes the element and adds a
+ *         new one, for providers that answer {@code noTarget} when the element does not exist
+ *         (unmapped sub-attributes of the element are lost)</td></tr>
  * <tr><td>{@value #PROP_CREATE_IDENTIFIER_ATTRIBUTE}</td><td>(none)</td>
  *     <td>attribute that receives the identifier of create requests, e.g. {@code userName};
  *         without it, the identifier is ignored and the provider assigns the id</td></tr>
@@ -151,6 +168,12 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     public static final String PROP_SCHEMA_DEFINITIONS = "scim.schemaDefinitions";
     /** Property: attribute type overrides ({@code name=type}). */
     public static final String PROP_ATTRIBUTE_TYPES = "scim.attributeTypes";
+    /** Property: reject attributes unknown to the schema model. */
+    public static final String PROP_STRICT_SCHEMA = "scim.strictSchema";
+    /** Property: send values of unknown attributes as booleans and numbers when they look like ones. */
+    public static final String PROP_INFER_VALUE_TYPES = "scim.inferValueTypes";
+    /** Property: PATCH style of REPLACE of typed names ({@code filter} or {@code removeAdd}). */
+    public static final String PROP_TYPED_REPLACE = "scim.typedReplace";
 
     /** The SCIM media type (RFC 7644, section 8.1). */
     public static final String SCIM_MEDIA_TYPE = "application/scim+json";
@@ -176,6 +199,9 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     private @Nullable ScimFilterTranslator filterTranslator;
     private @Nullable String createIdentifierAttribute;
     private boolean usePut;
+    private boolean strictSchema;
+    private boolean inferValueTypes;
+    private boolean typedRemoveAdd;
     private int defaultPageSize;
     private @Nullable String testPath;
     private String contentType = SCIM_MEDIA_TYPE;
@@ -238,6 +264,14 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
                     PROP_UPDATE_METHOD + " must be 'patch' or 'put' but is '" + method + "'");
         }
         usePut = method.equals("put");
+        strictSchema = configuration.getBoolean(PROP_STRICT_SCHEMA, false);
+        inferValueTypes = configuration.getBoolean(PROP_INFER_VALUE_TYPES, false);
+        String typedReplace = configuration.get(PROP_TYPED_REPLACE).orElse("filter").strip();
+        if (!typedReplace.equalsIgnoreCase("filter") && !typedReplace.equalsIgnoreCase("removeAdd")) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION,
+                    PROP_TYPED_REPLACE + " must be 'filter' or 'removeAdd' but is '" + typedReplace + "'");
+        }
+        typedRemoveAdd = typedReplace.equalsIgnoreCase("removeAdd");
         defaultPageSize = configuration.getInt(PROP_PAGE_SIZE, 100);
         if (defaultPageSize < 1) {
             throw new ConnectorException(ErrorCode.CONFIGURATION, PROP_PAGE_SIZE + " must be positive");
@@ -487,7 +521,12 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
 
     @Override
     public CreateResult create(CreateRequest request) throws ConnectorException {
-        ObjectNode resource = toResource(request);
+        ObjectNode resource;
+        try {
+            resource = toResource(request);
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
+        }
         String path = endpoint(request.objectType());
         JsonNode created = sendJson("POST", path, resource);
         String id = ScimResponses.requireResource(created, "POST " + path);
@@ -495,10 +534,14 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     }
 
     /**
-     * Builds the resource sent by {@link #create}.
+     * Builds the resource sent by {@link #create}: the attributes written with the schema
+     * model (see {@link ScimPath}), and {@code schemas} with {@link #schemas} and the URIs of
+     * the extensions that have values.
      *
      * @param request the create request
      * @return the resource
+     * @throws IllegalArgumentException if an attribute name or value is invalid; {@link #create}
+     *                                  reports it as {@link ErrorCode#INVALID_REQUEST}
      */
     protected ObjectNode toResource(CreateRequest request) {
         String type = request.objectType();
@@ -506,30 +549,12 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         if (createIdentifierAttribute != null && request.attribute(createIdentifierAttribute).isEmpty()) {
             attributes.add(Attribute.of(createIdentifierAttribute, request.identifier().value()));
         }
-        ObjectNode resource = Json.toObject(attributes, n -> isMultiValued(type, n));
-        expandComplexValues(resource);
-        List<String> schemas = schemas(type);
-        if (!schemas.isEmpty() && !resource.has("schemas")) {
-            ArrayNode array = resource.putArray("schemas");
-            schemas.forEach(array::add);
-        }
-        return resource;
+        return writer(type).toResource(attributes, schemas(type));
     }
 
-    private static void expandComplexValues(ObjectNode node) {
-        for (Map.Entry<String, JsonNode> e : node.properties()) {
-            JsonNode value = e.getValue();
-            if (value.isArray()) {
-                ArrayNode array = (ArrayNode) value;
-                for (int i = 0; i < array.size(); i++) {
-                    if (array.get(i).isString()) {
-                        array.set(i, ScimPatch.toNode(array.get(i).asString()));
-                    }
-                }
-            } else if (value.isObject()) {
-                expandComplexValues((ObjectNode) value);
-            }
-        }
+    private ScimResourceWriter writer(String objectType) {
+        return new ScimResourceWriter(schemaModel(), objectType, strictSchema, inferValueTypes,
+                p -> isMultiValued(objectType, p.canonicalName()));
     }
 
     @Override
@@ -629,11 +654,19 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
             ScimResponses.requireResource(current, "GET " + path);
             ObjectNode resource = (ObjectNode) current;
             resource.remove("meta");
-            Json.apply(resource, request.modifications(), n -> isMultiValued(type, n));
-            expandComplexValues(resource);
+            try {
+                writer(type).apply(resource, request.modifications(), schemas(type));
+            } catch (IllegalArgumentException e) {
+                throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
+            }
             sendJson("PUT", path, resource);
         } else {
-            ObjectNode patch = ScimPatch.build(request.modifications(), n -> isMultiValued(type, n));
+            ObjectNode patch;
+            try {
+                patch = ScimPatch.build(request.modifications(), writer(type), typedRemoveAdd);
+            } catch (IllegalArgumentException e) {
+                throw new ConnectorException(ErrorCode.INVALID_REQUEST, e.getMessage(), e);
+            }
             if (ScimPatch.hasOperations(patch)) {
                 sendJson("PATCH", path, patch);
             }

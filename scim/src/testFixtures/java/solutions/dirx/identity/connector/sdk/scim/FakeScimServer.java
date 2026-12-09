@@ -44,7 +44,8 @@ import tools.jackson.databind.node.ObjectNode;
 public final class FakeScimServer implements AutoCloseable {
 
     private static final Pattern EQ = Pattern.compile("^([\\w.]+) eq \"(.*)\"$");
-    private static final Pattern VALUE_FILTER = Pattern.compile("^(\\w+)\\[value eq \"(.*)\"]$");
+    private static final Pattern PATCH_PATH = Pattern.compile("^(\\w+)(?:\\[(.*)])?(?:\\.(\\$?\\w+))?$");
+    private static final Pattern CONDITION = Pattern.compile("^(\\w+) eq (\"(?:[^\"\\\\]|\\\\.)*\"|\\S+)$");
 
     /**
      * A recorded HTTP request.
@@ -232,42 +233,148 @@ public final class FakeScimServer implements AutoCloseable {
         reply(ex, 200, response);
     }
 
+    /**
+     * Applies PATCH operations (RFC 7644, section 3.5.2) to a copy of the user, which replaces
+     * the stored user if all operations succeed. Paths may be qualified with a schema URI and
+     * contain a value filter of {@code eq} comparisons joined by {@code and}, e.g.
+     * {@code emails[type eq "work"].value}. A {@code replace} whose filter matches no element
+     * fails with {@code 400 noTarget}.
+     */
     private void patch(HttpExchange ex, ObjectNode user, JsonNode body) throws IOException {
+        ObjectNode copy = user.deepCopy();
         for (JsonNode op : body.path("Operations").values()) {
             String path = op.path("path").asString();
+            String schema = null;
+            String rest = path;
+            int bracket = path.indexOf('[');
+            int colon = (bracket < 0 ? path : path.substring(0, bracket)).lastIndexOf(':');
+            if (colon > 0) {
+                schema = path.substring(0, colon);
+                rest = path.substring(colon + 1);
+            }
+            Matcher m = PATCH_PATH.matcher(rest);
+            if (!m.matches()) {
+                error(ex, 400, "invalidPath", "unsupported path " + path);
+                return;
+            }
+            ObjectNode container = copy;
+            if (schema != null) {
+                JsonNode extension = copy.path(schema);
+                container = extension.isObject() ? (ObjectNode) extension : copy.putObject(schema);
+            }
+            String attribute = m.group(1);
+            String filter = m.group(2);
+            String sub = m.group(3);
             JsonNode value = op.path("value");
-            switch (op.path("op").asString()) {
-                case "replace" -> set(user, path, value);
-                case "add" -> {
-                    JsonNode existing = user.path(path);
-                    if (existing.isArray() && value.isArray()) {
-                        value.values().forEach(((ArrayNode) existing)::add);
-                    } else {
-                        set(user, path, value);
+            String operation = op.path("op").asString();
+            if (filter != null) {
+                List<ObjectNode> targets = new ArrayList<>();
+                for (JsonNode element : container.path(attribute).values()) {
+                    if (element.isObject() && matches(element, filter)) {
+                        targets.add((ObjectNode) element);
                     }
                 }
-                case "remove" -> {
-                    Matcher m = VALUE_FILTER.matcher(path);
-                    if (m.matches()) {
-                        JsonNode array = user.path(m.group(1));
-                        for (int i = array.size() - 1; i >= 0; i--) {
-                            JsonNode element = array.get(i);
-                            String v = element.isObject() ? element.path("value").asString("") : element.asString("");
-                            if (v.equals(m.group(2))) {
-                                ((ArrayNode) array).remove(i);
-                            }
-                        }
-                    } else {
-                        remove(user, path);
-                    }
-                }
-                default -> {
-                    error(ex, 400, "invalidSyntax", "bad op");
+                if (targets.isEmpty() && !operation.equals("remove")) {
+                    error(ex, 400, "noTarget", "no element matches " + path);
                     return;
                 }
+                switch (operation) {
+                    case "add", "replace" -> targets.forEach(t -> {
+                        if (sub != null) {
+                            t.set(sub, value);
+                        } else if (value.isObject()) {
+                            t.setAll((ObjectNode) value);
+                        }
+                    });
+                    case "remove" -> {
+                        if (!container.path(attribute).isArray()) {
+                            continue;
+                        }
+                        ArrayNode array = (ArrayNode) container.path(attribute);
+                        for (int i = array.size() - 1; i >= 0; i--) {
+                            if (targets.contains(array.get(i))) {
+                                if (sub == null) {
+                                    array.remove(i);
+                                } else {
+                                    ((ObjectNode) array.get(i)).remove(sub);
+                                }
+                            }
+                        }
+                        if (array.isEmpty()) {
+                            container.remove(attribute);
+                        }
+                    }
+                    default -> {
+                        error(ex, 400, "invalidSyntax", "bad op");
+                        return;
+                    }
+                }
+            } else {
+                switch (operation) {
+                    case "replace" -> set(container, attribute, sub, value);
+                    case "add" -> {
+                        JsonNode existing = container.path(attribute);
+                        if (sub == null && existing.isArray() && value.isArray()) {
+                            for (JsonNode v : value.values()) {
+                                if (!existing.valueStream().anyMatch(v::equals)) {
+                                    ((ArrayNode) existing).add(v);
+                                }
+                            }
+                        } else {
+                            set(container, attribute, sub, value);
+                        }
+                    }
+                    case "remove" -> {
+                        if (sub == null) {
+                            container.remove(attribute);
+                        } else if (container.path(attribute).isObject()) {
+                            ((ObjectNode) container.path(attribute)).remove(sub);
+                            if (container.path(attribute).isEmpty()) {
+                                container.remove(attribute);
+                            }
+                        }
+                    }
+                    default -> {
+                        error(ex, 400, "invalidSyntax", "bad op");
+                        return;
+                    }
+                }
+            }
+            if (schema != null && container.isEmpty()) {
+                copy.remove(schema);
             }
         }
+        user.removeAll();
+        user.setAll(copy);
         reply(ex, 200, user);
+    }
+
+    private static boolean matches(JsonNode element, String filter) {
+        for (String condition : filter.split(" and ")) {
+            Matcher m = CONDITION.matcher(condition.strip());
+            if (!m.matches()) {
+                throw new IllegalArgumentException("unsupported filter " + filter);
+            }
+            JsonNode expected = Json.mapper().readTree(m.group(2));
+            JsonNode actual = element.path(m.group(1));
+            boolean equal = expected.isString() && actual.isString()
+                    ? expected.asString().equalsIgnoreCase(actual.asString())
+                    : expected.equals(actual);
+            if (!equal) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void set(ObjectNode container, String attribute, String sub, JsonNode value) {
+        if (sub == null) {
+            container.set(attribute, value);
+        } else {
+            JsonNode parent = container.path(attribute);
+            ObjectNode object = parent.isObject() ? (ObjectNode) parent : container.putObject(attribute);
+            object.set(sub, value);
+        }
     }
 
     private static String value(JsonNode node, String path) {
@@ -286,25 +393,6 @@ public final class FakeScimServer implements AutoCloseable {
         return path.startsWith("urn:") ? path.lastIndexOf(':') : path.indexOf('.');
     }
 
-    private static void set(ObjectNode node, String path, JsonNode value) {
-        int split = splitIndex(path);
-        if (split < 0) {
-            node.set(path, value);
-        } else {
-            JsonNode child = node.path(path.substring(0, split));
-            ObjectNode obj = child.isObject() ? (ObjectNode) child : node.putObject(path.substring(0, split));
-            obj.set(path.substring(split + 1), value);
-        }
-    }
-
-    private static void remove(ObjectNode node, String path) {
-        int split = splitIndex(path);
-        if (split < 0) {
-            node.remove(path);
-        } else if (node.path(path.substring(0, split)).isObject()) {
-            ((ObjectNode) node.path(path.substring(0, split))).remove(path.substring(split + 1));
-        }
-    }
 
     private static Map<String, String> query(String raw) {
         Map<String, String> result = new HashMap<>();
