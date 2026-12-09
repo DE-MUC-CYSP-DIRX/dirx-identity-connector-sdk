@@ -18,14 +18,16 @@
 
 package solutions.dirx.identity.connector.sdk.scim;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
-import java.util.TreeMap;
-import java.util.TreeSet;
 import org.jspecify.annotations.Nullable;
 import solutions.dirx.identity.connector.sdk.api.Connector;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
@@ -36,6 +38,7 @@ import solutions.dirx.identity.connector.sdk.api.DeleteOp;
 import solutions.dirx.identity.connector.sdk.api.DeleteRequest;
 import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.ResultHandler;
+import solutions.dirx.identity.connector.sdk.api.SchemaOp;
 import solutions.dirx.identity.connector.sdk.api.SearchOp;
 import solutions.dirx.identity.connector.sdk.api.SearchRequest;
 import solutions.dirx.identity.connector.sdk.api.SearchResult;
@@ -49,6 +52,7 @@ import solutions.dirx.identity.connector.sdk.api.model.Attribute;
 import solutions.dirx.identity.connector.sdk.api.model.ConnectorObject;
 import solutions.dirx.identity.connector.sdk.api.model.FilterEvaluator;
 import solutions.dirx.identity.connector.sdk.api.model.Identifier;
+import solutions.dirx.identity.connector.sdk.api.model.Schema;
 import solutions.dirx.identity.connector.sdk.api.model.SearchScope;
 import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
 import solutions.dirx.identity.connector.sdk.rest.Json;
@@ -56,6 +60,7 @@ import solutions.dirx.identity.connector.sdk.rest.PageCookies;
 import solutions.dirx.identity.connector.sdk.rest.RestClient;
 import solutions.dirx.identity.connector.sdk.rest.RestRequest;
 import solutions.dirx.identity.connector.sdk.rest.RestResponse;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -76,10 +81,25 @@ import tools.jackson.databind.node.ObjectNode;
  * <tr><th>Property</th><th>Default</th><th>Meaning</th></tr>
  * <tr><td>{@value #PROP_ENDPOINTS}</td><td>{@code User=Users, Group=Groups}</td>
  *     <td>multi-valued {@code objectType=path} mappings; unmapped types use the type as path</td></tr>
- * <tr><td>{@value #PROP_MULTI_VALUED}</td><td>see {@link #DEFAULT_MULTI_VALUED}</td>
- *     <td>multi-valued list of attributes that are always sent as arrays</td></tr>
- * <tr><td>{@value #PROP_NON_STRING}</td><td>{@code active}</td>
- *     <td>attributes whose filter values are written unquoted (booleans, numbers)</td></tr>
+ * <tr><td>{@value #PROP_DISCOVERY}</td><td>{@code lazy}</td>
+ *     <td>schema discovery through {@code /ResourceTypes} and {@code /Schemas}: {@code lazy} on the
+ *         first operation that needs the schema model, {@code init} on {@link #init}, or
+ *         {@code off}; failures fall back to the built-in and configured definitions</td></tr>
+ * <tr><td>{@value #PROP_SCHEMA_DEFINITIONS}</td><td>(none)</td>
+ *     <td>multi-valued RFC 7643 {@code Schema} and {@code ResourceType} definitions, each inline
+ *         JSON (starting with <code>{</code> or {@code [}) or the path of a JSON file; they
+ *         override discovered and built-in definitions</td></tr>
+ * <tr><td>{@value #PROP_MULTI_VALUED}</td><td>(none)</td>
+ *     <td>multi-valued list of additional attributes that are always sent as arrays; the
+ *         multi-valued attributes of the schema model (see {@link #DEFAULT_MULTI_VALUED}) are
+ *         always arrays</td></tr>
+ * <tr><td>{@value #PROP_ATTRIBUTE_TYPES}</td><td>(none)</td>
+ *     <td>multi-valued {@code name=type} overrides of attribute types, with the SCIM types
+ *         {@code string}, {@code boolean}, {@code integer}, {@code decimal}, {@code dateTime},
+ *         {@code binary}, {@code reference} and {@code complex}</td></tr>
+ * <tr><td>{@value #PROP_NON_STRING}</td><td>boolean and number attributes of the schema model</td>
+ *     <td>attributes whose filter values are written unquoted (booleans, numbers); replaces the
+ *         types of the schema model for filters</td></tr>
  * <tr><td>{@value #PROP_CREATE_IDENTIFIER_ATTRIBUTE}</td><td>(none)</td>
  *     <td>attribute that receives the identifier of create requests, e.g. {@code userName};
  *         without it, the identifier is ignored and the provider assigns the id</td></tr>
@@ -98,10 +118,16 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Responses are validated: list responses must contain an array of objects with a non-empty
  * string {@code id}, and paging values must be integers. Malformed responses fail with
  * {@link ErrorCode#OTHER} instead of being treated as empty.
+ *
+ * <p>The schema model ({@link #schemaModel()}) combines the built-in RFC 7643 definitions, the
+ * discovered definitions, {@value #PROP_SCHEMA_DEFINITIONS} and the adjustments of the
+ * properties above. It provides endpoints, {@code schemas} URIs, multi-valued attributes, the
+ * attribute types and the schema reported by {@link #schema()}. Set {@value #PROP_DISCOVERY} to
+ * {@code off} for providers whose {@code /Schemas} returns invalid or incomplete data.
  */
 @ConnectorInfo(name = "scim", displayName = "SCIM 2.0", description = "Generic SCIM 2.0 connector",
         objectTypes = {"User", "Group"})
-public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, UpdateOp, DeleteOp {
+public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, UpdateOp, DeleteOp, SchemaOp {
 
     /** Property: object type to endpoint mappings. */
     public static final String PROP_ENDPOINTS = "scim.endpoints";
@@ -119,6 +145,12 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     public static final String PROP_TEST_PATH = "scim.testPath";
     /** Property: content type of request bodies. */
     public static final String PROP_CONTENT_TYPE = "scim.contentType";
+    /** Property: schema discovery mode ({@code lazy}, {@code init} or {@code off}). */
+    public static final String PROP_DISCOVERY = "scim.discovery";
+    /** Property: RFC 7643 schema and resource type definitions, inline JSON or file paths. */
+    public static final String PROP_SCHEMA_DEFINITIONS = "scim.schemaDefinitions";
+    /** Property: attribute type overrides ({@code name=type}). */
+    public static final String PROP_ATTRIBUTE_TYPES = "scim.attributeTypes";
 
     /** The SCIM media type (RFC 7644, section 8.1). */
     public static final String SCIM_MEDIA_TYPE = "application/scim+json";
@@ -136,8 +168,11 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
 
     private @Nullable RestClient client;
     private @Nullable ConnectorConfiguration configuration;
-    private final Map<String, String> endpoints = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-    private final Set<String> multiValued = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+    private System.Logger logger = System.getLogger(ScimConnector.class.getName());
+    private final List<JsonNode> definitions = new ArrayList<>();
+    private final List<java.util.function.Consumer<ScimSchemaModel.Builder>> adjustments = new ArrayList<>();
+    private @Nullable ScimSchemaModel configuredModel;
+    private volatile @Nullable ScimSchemaModel model;
     private @Nullable ScimFilterTranslator filterTranslator;
     private @Nullable String createIdentifierAttribute;
     private boolean usePut;
@@ -152,28 +187,50 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     @Override
     public void init(ConnectorContext context) throws ConnectorException {
         configuration = context.configuration();
-        endpoints.put("User", "Users");
-        endpoints.put("Group", "Groups");
+        logger = context.logger(ScimConnector.class);
+        definitions.clear();
+        adjustments.clear();
+        model = null;
         for (String mapping : configuration.getList(PROP_ENDPOINTS)) {
-            int eq = mapping.indexOf('=');
-            if (eq <= 0 || eq == mapping.length() - 1) {
-                throw new ConnectorException(ErrorCode.CONFIGURATION,
-                        PROP_ENDPOINTS + ": expected objectType=path but got '" + mapping + "'");
-            }
-            String objectType = mapping.substring(0, eq).strip();
-            String path = mapping.substring(eq + 1).strip();
-            if (objectType.isEmpty() || path.isEmpty()) {
-                throw new ConnectorException(ErrorCode.CONFIGURATION,
-                        PROP_ENDPOINTS + ": expected objectType=path but got '" + mapping + "'");
-            }
-            endpoints.put(objectType, path);
+            String[] pair = pair(PROP_ENDPOINTS, "objectType=path", mapping);
+            adjustments.add(b -> b.endpoint(pair[0], pair[1]));
         }
-        List<String> configured = configuration.getList(PROP_MULTI_VALUED);
-        multiValued.addAll(configured.isEmpty() ? DEFAULT_MULTI_VALUED : configured);
+        List<String> schemaDefinitions = configuration.getList(PROP_SCHEMA_DEFINITIONS);
+        for (int i = 0; i < schemaDefinitions.size(); i++) {
+            definitions.add(readDefinitions(schemaDefinitions.get(i), i + 1));
+        }
+        for (String name : configuration.getList(PROP_MULTI_VALUED)) {
+            adjustments.add(b -> b.multiValued(name));
+        }
+        for (String mapping : configuration.getList(PROP_ATTRIBUTE_TYPES)) {
+            String[] pair = pair(PROP_ATTRIBUTE_TYPES, "name=type", mapping);
+            ScimAttributeDefinition.Type type;
+            try {
+                type = ScimAttributeDefinition.Type.of(pair[1]);
+            } catch (IllegalArgumentException e) {
+                throw new ConnectorException(ErrorCode.CONFIGURATION, PROP_ATTRIBUTE_TYPES + ": " + e.getMessage(), e);
+            }
+            adjustments.add(b -> b.attributeType(pair[0], type));
+        }
         List<String> nonString = configuration.getList(PROP_NON_STRING);
-        Set<String> nonStringSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        nonStringSet.addAll(nonString.isEmpty() ? List.of("active") : nonString);
-        filterTranslator = new ScimFilterTranslator(nonStringSet::contains);
+        if (!nonString.isEmpty()) {
+            adjustments.add(b -> b.nonStringAttributes(nonString));
+        }
+        try {
+            configuredModel = buildModel(List.of());
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, "invalid SCIM schema configuration: "
+                    + e.getMessage(), e);
+        }
+        String discovery = configuration.get(PROP_DISCOVERY).orElse("lazy").strip().toLowerCase(Locale.ROOT);
+        if (!discovery.equals("lazy") && !discovery.equals("init") && !discovery.equals("off")) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION,
+                    PROP_DISCOVERY + " must be 'lazy', 'init' or 'off' but is '" + discovery + "'");
+        }
+        if (discovery.equals("off")) {
+            model = configuredModel;
+        }
+        filterTranslator = new ScimFilterTranslator(this::isNonStringFilterAttribute);
         createIdentifierAttribute = configuration.get(PROP_CREATE_IDENTIFIER_ATTRIBUTE).orElse(null);
         String method = configuration.get(PROP_UPDATE_METHOD).orElse("patch").toLowerCase(Locale.ROOT);
         if (!method.equals("patch") && !method.equals("put")) {
@@ -188,6 +245,139 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         testPath = configuration.get(PROP_TEST_PATH).orElse("ServiceProviderConfig");
         contentType = configuration.get(PROP_CONTENT_TYPE).map(String::strip).orElse(SCIM_MEDIA_TYPE);
         client = createClient(configuration);
+        if (discovery.equals("init")) {
+            schemaModel();
+        }
+    }
+
+    private static String[] pair(String property, String expected, String mapping) throws ConnectorException {
+        int eq = mapping.indexOf('=');
+        String key = eq < 0 ? "" : mapping.substring(0, eq).strip();
+        String value = eq < 0 ? "" : mapping.substring(eq + 1).strip();
+        if (key.isEmpty() || value.isEmpty()) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION,
+                    property + ": expected " + expected + " but got '" + mapping + "'");
+        }
+        return new String[] {key, value};
+    }
+
+    private static JsonNode readDefinitions(String value, int index) throws ConnectorException {
+        String text = value.strip();
+        boolean inline = text.startsWith("{") || text.startsWith("[");
+        String source = inline ? "inline definition #" + index : "file '" + text + "'";
+        try {
+            if (!inline) {
+                text = Files.readString(Path.of(text));
+            }
+            return Json.mapper().readTree(text);
+        } catch (IOException | InvalidPathException e) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION,
+                    PROP_SCHEMA_DEFINITIONS + ": cannot read " + source + ": " + e.getMessage(), e);
+        } catch (JacksonException e) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION,
+                    PROP_SCHEMA_DEFINITIONS + ": invalid JSON in " + source + ": " + e.getOriginalMessage(), e);
+        }
+    }
+
+    private ScimSchemaModel buildModel(List<JsonNode> discovered) {
+        ScimSchemaModel.Builder builder = ScimSchemaModel.builtIn().toBuilder();
+        discovered.forEach(builder::definitions);
+        definitions.forEach(builder::definitions);
+        adjustments.forEach(a -> a.accept(builder));
+        return builder.build();
+    }
+
+    /**
+     * Returns the schema model. With {@value #PROP_DISCOVERY} {@code lazy}, the first call
+     * discovers the definitions of the provider. Discovery failures are logged and fall back to
+     * the built-in and configured definitions; failures that may be temporary (timeouts,
+     * unavailable provider) are retried on the next call.
+     *
+     * @return the model, the built-in model before {@link #init}
+     */
+    protected ScimSchemaModel schemaModel() {
+        ScimSchemaModel m = model;
+        if (m != null) {
+            return m;
+        }
+        ScimSchemaModel configured = configuredModel;
+        if (configured == null) {
+            return ScimSchemaModel.builtIn();
+        }
+        synchronized (this) {
+            m = model;
+            if (m != null) {
+                return m;
+            }
+            RestClient c = client;
+            if (c == null) {
+                return configured;
+            }
+            List<JsonNode> discovered = new ArrayList<>();
+            boolean retry = discover(c, "ResourceTypes", discovered) | discover(c, "Schemas", discovered);
+            m = configured;
+            if (!discovered.isEmpty()) {
+                try {
+                    m = buildModel(discovered);
+                } catch (IllegalArgumentException e) {
+                    logger.log(System.Logger.Level.WARNING, "SCIM schema discovery returned invalid definitions,"
+                            + " using the built-in and configured definitions: {0}", e.getMessage());
+                }
+            }
+            if (!retry) {
+                model = m;
+            }
+            return m;
+        }
+    }
+
+    /** Reads a discovery endpoint; returns {@code true} if the failure may be temporary. */
+    private boolean discover(RestClient c, String path, List<JsonNode> discovered) {
+        try {
+            JsonNode document = RestClient.json(c.send(RestRequest.get(path).build()));
+            ScimSchemaModel.builder().definitions(document);
+            discovered.add(document);
+            return false;
+        } catch (ConnectorException e) {
+            logger.log(System.Logger.Level.WARNING, "SCIM schema discovery of {0} failed, using the built-in"
+                    + " and configured definitions: {1}", path, e.getMessage());
+            return e.isRetryable();
+        } catch (IllegalArgumentException e) {
+            logger.log(System.Logger.Level.WARNING, "SCIM schema discovery of {0} returned invalid definitions,"
+                    + " using the built-in and configured definitions: {1}", path, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Parses an attribute name of an object type with the schema model (see {@link ScimPath}).
+     *
+     * @param objectType the object type
+     * @param name       the attribute name
+     * @return the path
+     * @throws IllegalArgumentException if the name is invalid
+     */
+    protected ScimPath resolve(@Nullable String objectType, String name) {
+        return schemaModel().resolve(objectType, name);
+    }
+
+    private boolean isNonStringFilterAttribute(String name) {
+        try {
+            ScimSchemaModel m = schemaModel();
+            return m.isNonString(null, m.resolve(null, name));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Returns the schema of the schema model (see {@link ScimSchemaModel#toSchema()}).
+     *
+     * @return the schema
+     */
+    @Override
+    public Schema schema() {
+        return schemaModel().toSchema();
     }
 
     /**
@@ -244,8 +434,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
      * @return the path
      */
     protected String endpoint(String objectType) {
-        String type = objectType == null ? "User" : objectType;
-        return endpoints.getOrDefault(type, type);
+        return schemaModel().endpoint(objectType);
     }
 
     /**
@@ -255,14 +444,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
      * @return the schema URIs; empty to omit the {@code schemas} attribute
      */
     protected List<String> schemas(String objectType) {
-        String path = endpoint(objectType);
-        if (path.equalsIgnoreCase("Users")) {
-            return List.of(USER_SCHEMA);
-        }
-        if (path.equalsIgnoreCase("Groups")) {
-            return List.of(GROUP_SCHEMA);
-        }
-        return List.of();
+        return schemaModel().schemas(objectType);
     }
 
     /**
@@ -273,7 +455,12 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
      * @return {@code true} if multi-valued
      */
     protected boolean isMultiValued(String objectType, String attribute) {
-        return multiValued.contains(attribute);
+        try {
+            ScimSchemaModel m = schemaModel();
+            return m.isMultiValued(objectType, m.resolve(objectType, attribute));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     /**

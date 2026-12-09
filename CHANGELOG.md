@@ -16,6 +16,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   code: `attr`, `attr.sub`, `attr@type[.sub]`, `urn:...:attr[.sub]` and value hints
   `{b}`, `{n}`, `{s}`. Extension names written as `urn::attr` or `urn.attr` are normalized
   to `urn:attr`; names that could inject filter or PATCH syntax are rejected.
+- `scim`: schema model (`ScimSchemaModel`, `ScimAttributeDefinition`, `ScimResourceType`)
+  built from the RFC 7643 core User, Group and EnterpriseUser definitions shipped in the jar,
+  schema discovery (`scim.discovery=lazy|init|off`, default `lazy`: `GET /ResourceTypes` and
+  `GET /Schemas` once per connector instance, falling back to the built-in definitions on
+  failure), RFC 7643 definitions in `scim.schemaDefinitions` (inline JSON or file path) and
+  attribute type overrides in `scim.attributeTypes` (`name=type`). New protected hooks
+  `schemaModel()` and `resolve(objectType, name)`.
+- `scim`: `ScimConnector` implements `SchemaOp` and reports the attributes of the schema model
+  under their mapping names (`emails`, `emails.value`, `emails@work`, `urn:…:department`), with
+  types, multi-valued, required and mutability flags.
 
 ### Changed
 
@@ -24,6 +34,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `scim`: malformed list responses (non-array `Resources`, resources without a string `id`,
   non-object payloads, non-integer paging values, missing `Resources` with
   `totalResults > 0`) fail with `malformed SCIM response` instead of being truncated silently.
+- `scim`: endpoints, `schemas` URIs and multi-valued attributes come from the schema model.
+  `scim.multiValuedAttributes` now adds to the multi-valued attributes of the model instead of
+  replacing the defaults. Without `scim.nonStringAttributes`, filter values of boolean, integer
+  and decimal attributes of the model are written unquoted (previously only `active`).
+- `scim`: schema discovery adds up to two GET requests per connector instance; set
+  `scim.discovery=off` for providers whose `/Schemas` returns invalid data.
 - Relicensed the SDK, connector template and samples from Apache-2.0 to
   AGPL-3.0-only. Third-party components retain their original licenses.
 

@@ -60,6 +60,9 @@ public final class FakeScimServer implements AutoCloseable {
     private final HttpServer server;
     private final Map<String, ObjectNode> users = Collections.synchronizedMap(new LinkedHashMap<>());
     private volatile boolean strictMediaType;
+    private volatile JsonNode resourceTypes;
+    private volatile JsonNode schemas;
+    private volatile int discoveryStatus;
     /** The requests received so far. */
     public final List<Recorded> requests = Collections.synchronizedList(new ArrayList<>());
 
@@ -94,6 +97,28 @@ public final class FakeScimServer implements AutoCloseable {
         this.strictMediaType = strict;
     }
 
+    /**
+     * Serves schema discovery documents. Without documents, {@code /ResourceTypes} and
+     * {@code /Schemas} answer {@code 404}.
+     *
+     * @param resourceTypesDocument the response of {@code GET /ResourceTypes}, or {@code null}
+     * @param schemasDocument       the response of {@code GET /Schemas}, or {@code null}
+     */
+    public void discovery(JsonNode resourceTypesDocument, JsonNode schemasDocument) {
+        this.resourceTypes = resourceTypesDocument;
+        this.schemas = schemasDocument;
+    }
+
+    /**
+     * Makes the discovery endpoints fail with a status, e.g. {@code 503}; {@code 0} restores
+     * the normal behavior.
+     *
+     * @param status the HTTP status
+     */
+    public void discoveryStatus(int status) {
+        this.discoveryStatus = status;
+    }
+
     @Override
     public void close() {
         server.stop(0);
@@ -113,6 +138,15 @@ public final class FakeScimServer implements AutoCloseable {
         try {
             if (path.equals("ServiceProviderConfig")) {
                 reply(ex, 200, Json.object().put("patch", true));
+            } else if (path.equals("ResourceTypes") || path.equals("Schemas")) {
+                JsonNode document = path.equals("Schemas") ? schemas : resourceTypes;
+                if (discoveryStatus != 0) {
+                    error(ex, discoveryStatus, null, "discovery failed");
+                } else if (document == null) {
+                    error(ex, 404, null, "unknown endpoint");
+                } else {
+                    reply(ex, 200, document);
+                }
             } else if (!segments[0].equals("Users")) {
                 error(ex, 404, null, "unknown endpoint");
             } else if (segments.length == 1) {
