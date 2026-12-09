@@ -12,6 +12,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   specific media type.
 - `scim`: `scim.contentType` property to fall back to `application/json` for providers that
   reject the SCIM media type.
+- `scim`: `ScimPath`, the attribute naming grammar shared by schema, read, write and filter
+  code: `attr`, `attr.sub`, `attr@type[.sub]`, `urn:...:attr[.sub]` and value hints
+  `{b}`, `{n}`, `{s}`. Extension names written as `urn::attr` or `urn.attr` are normalized
+  to `urn:attr`; names that could inject filter or PATCH syntax are rejected.
 
 ### Changed
 
