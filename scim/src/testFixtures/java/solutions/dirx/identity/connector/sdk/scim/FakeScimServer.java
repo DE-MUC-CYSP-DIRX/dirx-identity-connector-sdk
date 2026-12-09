@@ -49,15 +49,17 @@ public final class FakeScimServer implements AutoCloseable {
     /**
      * A recorded HTTP request.
      *
-     * @param method the HTTP method
-     * @param uri    the request URI
-     * @param body   the request body
+     * @param method      the HTTP method
+     * @param uri         the request URI
+     * @param body        the request body
+     * @param contentType the {@code Content-Type} header, or {@code null}
      */
-    public record Recorded(String method, String uri, String body) {
+    public record Recorded(String method, String uri, String body, String contentType) {
     }
 
     private final HttpServer server;
     private final Map<String, ObjectNode> users = Collections.synchronizedMap(new LinkedHashMap<>());
+    private volatile boolean strictMediaType;
     /** The requests received so far. */
     public final List<Recorded> requests = Collections.synchronizedList(new ArrayList<>());
 
@@ -82,6 +84,16 @@ public final class FakeScimServer implements AutoCloseable {
         return users;
     }
 
+    /**
+     * Rejects request bodies that are not sent as {@code application/scim+json} with
+     * {@code 415}, like strict service providers do.
+     *
+     * @param strict {@code true} to reject other media types
+     */
+    public void strictMediaType(boolean strict) {
+        this.strictMediaType = strict;
+    }
+
     @Override
     public void close() {
         server.stop(0);
@@ -89,7 +101,13 @@ public final class FakeScimServer implements AutoCloseable {
 
     private void handle(HttpExchange ex) throws IOException {
         String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-        requests.add(new Recorded(ex.getRequestMethod(), ex.getRequestURI().toString(), body));
+        String contentType = ex.getRequestHeaders().getFirst("Content-Type");
+        requests.add(new Recorded(ex.getRequestMethod(), ex.getRequestURI().toString(), body, contentType));
+        if (strictMediaType && !body.isEmpty()
+                && (contentType == null || !contentType.startsWith("application/scim+json"))) {
+            error(ex, 415, null, "unsupported media type " + contentType);
+            return;
+        }
         String path = ex.getRequestURI().getPath().substring("/scim/v2/".length());
         String[] segments = path.split("/");
         try {

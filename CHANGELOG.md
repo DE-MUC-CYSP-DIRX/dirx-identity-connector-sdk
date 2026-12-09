@@ -6,8 +6,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `rest`: `RestRequest.Builder.json(JsonNode, String contentType)` for JSON bodies with a
+  specific media type.
+- `scim`: `scim.contentType` property to fall back to `application/json` for providers that
+  reject the SCIM media type.
+
 ### Changed
 
+- `scim`: request bodies are sent as `application/scim+json` (RFC 7644, section 8.1) with
+  `Accept: application/scim+json, application/json`.
+- `scim`: malformed list responses (non-array `Resources`, resources without a string `id`,
+  non-object payloads, non-integer paging values, missing `Resources` with
+  `totalResults > 0`) fail with `malformed SCIM response` instead of being truncated silently.
 - Relicensed the SDK, connector template and samples from Apache-2.0 to
   AGPL-3.0-only. Third-party components retain their original licenses.
 

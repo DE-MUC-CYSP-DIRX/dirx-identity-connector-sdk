@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -89,7 +90,14 @@ import tools.jackson.databind.node.ObjectNode;
  *     <td>page size used when the caller requests no paging</td></tr>
  * <tr><td>{@value #PROP_TEST_PATH}</td><td>{@code ServiceProviderConfig}</td>
  *     <td>path read by the test operation</td></tr>
+ * <tr><td>{@value #PROP_CONTENT_TYPE}</td><td>{@code application/scim+json}</td>
+ *     <td>content type of request bodies; {@code application/json} for providers that reject
+ *         the SCIM media type</td></tr>
  * </table>
+ *
+ * <p>Responses are validated: list responses must contain an array of objects with a non-empty
+ * string {@code id}, and paging values must be integers. Malformed responses fail with
+ * {@link ErrorCode#OTHER} instead of being treated as empty.
  */
 @ConnectorInfo(name = "scim", displayName = "SCIM 2.0", description = "Generic SCIM 2.0 connector",
         objectTypes = {"User", "Group"})
@@ -109,6 +117,13 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     public static final String PROP_PAGE_SIZE = "scim.pageSize";
     /** Property: path read by the test operation. */
     public static final String PROP_TEST_PATH = "scim.testPath";
+    /** Property: content type of request bodies. */
+    public static final String PROP_CONTENT_TYPE = "scim.contentType";
+
+    /** The SCIM media type (RFC 7644, section 8.1). */
+    public static final String SCIM_MEDIA_TYPE = "application/scim+json";
+    /** The {@code Accept} header sent with every request. */
+    public static final String ACCEPT = SCIM_MEDIA_TYPE + ", application/json";
 
     /** The schema URI of the core user resource. */
     public static final String USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User";
@@ -128,6 +143,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     private boolean usePut;
     private int defaultPageSize;
     private @Nullable String testPath;
+    private String contentType = SCIM_MEDIA_TYPE;
 
     /** Creates the connector. */
     public ScimConnector() {
@@ -170,6 +186,7 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
             throw new ConnectorException(ErrorCode.CONFIGURATION, PROP_PAGE_SIZE + " must be positive");
         }
         testPath = configuration.get(PROP_TEST_PATH).orElse("ServiceProviderConfig");
+        contentType = configuration.get(PROP_CONTENT_TYPE).map(String::strip).orElse(SCIM_MEDIA_TYPE);
         client = createClient(configuration);
     }
 
@@ -183,8 +200,23 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     protected RestClient createClient(ConnectorConfiguration config) throws ConnectorException {
         return RestClient.fromConfiguration(config)
                 .errorMapper(ScimErrorMapper.INSTANCE)
-                .defaultHeader("Accept", "application/scim+json, application/json")
+                .defaultHeader("Accept", ACCEPT)
                 .build();
+    }
+
+    /**
+     * Sends a request with a JSON body using the configured content type
+     * ({@value #PROP_CONTENT_TYPE}) and parses the response.
+     *
+     * @param method the HTTP method
+     * @param path   the path relative to the base URL
+     * @param body   the body
+     * @return the JSON response, a missing node if empty
+     * @throws ConnectorException if the request failed
+     */
+    protected final JsonNode sendJson(String method, String path, JsonNode body) throws ConnectorException {
+        return RestClient.json(requireClient().send(RestRequest.method(method, path)
+                .header("Accept", ACCEPT).json(body, contentType).build()));
     }
 
     /**
@@ -269,11 +301,9 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
     @Override
     public CreateResult create(CreateRequest request) throws ConnectorException {
         ObjectNode resource = toResource(request);
-        JsonNode created = requireClient().postJson(endpoint(request.objectType()), resource);
-        String id = created.path("id").asString(null);
-        if (id == null || id.isEmpty()) {
-            throw new ConnectorException(ErrorCode.OTHER, "SCIM provider returned no id for the new resource");
-        }
+        String path = endpoint(request.objectType());
+        JsonNode created = sendJson("POST", path, resource);
+        String id = ScimResponses.requireResource(created, "POST " + path);
         return CreateResult.of(Identifier.of(id));
     }
 
@@ -345,18 +375,18 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
                     .query("startIndex", startIndex)
                     .query("count", count)
                     .build()));
-            JsonNode resources = page.path("Resources");
+            List<JsonNode> resources = ScimResponses.resources(page, startIndex);
             int received = 0;
-            for (JsonNode resource : resources.values()) {
+            for (JsonNode resource : resources) {
                 received++;
                 if (!handler.handle(toConnectorObject(request, resource))) {
                     return SearchResult.done();
                 }
             }
-            JsonNode totalNode = page.path("totalResults");
+            OptionalLong total = ScimResponses.number(page, "totalResults");
             long next = startIndex + received;
-            boolean done = totalNode.isNumber()
-                    ? (received == 0 || next > totalNode.asLong())
+            boolean done = total.isPresent()
+                    ? (received == 0 || next > total.getAsLong())
                     : received == 0;
             if (done) {
                 return SearchResult.done();
@@ -381,13 +411,10 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
      * @param request  the search request
      * @param resource the resource
      * @return the object
-     * @throws ConnectorException if the resource has no id
+     * @throws ConnectorException if the resource is not an object or has no id
      */
     protected ConnectorObject toConnectorObject(SearchRequest request, JsonNode resource) throws ConnectorException {
-        @Nullable String id = resource.path("id").asString(null);
-        if (id == null) {
-            throw new ConnectorException(ErrorCode.OTHER, "SCIM resource without id: " + resource);
-        }
+        String id = ScimResponses.requireResource(resource, "the SCIM provider");
         ConnectorObject.Builder builder = ConnectorObject.builder(request.objectType(), Identifier.of(id));
         for (Attribute a : Json.toAttributes(resource, "id", "schemas")) {
             if (isRequested(request, a.name())) {
@@ -411,19 +438,17 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
         String type = request.objectType();
         String path = endpoint(type) + "/" + encodeId(request.identifier().value());
         if (usePut) {
-            JsonNode current = c.getJson(path);
-            if (!current.isObject()) {
-                throw new ConnectorException(ErrorCode.OTHER, "unexpected SCIM response for " + path);
-            }
+            JsonNode current = RestClient.json(c.send(RestRequest.get(path).build()));
+            ScimResponses.requireResource(current, "GET " + path);
             ObjectNode resource = (ObjectNode) current;
             resource.remove("meta");
             Json.apply(resource, request.modifications(), n -> isMultiValued(type, n));
             expandComplexValues(resource);
-            c.putJson(path, resource);
+            sendJson("PUT", path, resource);
         } else {
             ObjectNode patch = ScimPatch.build(request.modifications(), n -> isMultiValued(type, n));
             if (ScimPatch.hasOperations(patch)) {
-                c.patchJson(path, patch);
+                sendJson("PATCH", path, patch);
             }
         }
         return UpdateResult.unchanged();
