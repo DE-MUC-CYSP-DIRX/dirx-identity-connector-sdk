@@ -176,4 +176,12 @@ class ModelTest {
         StructureCheck.requireScalar(solutions.dirx.identity.connector.sdk.api.SearchRequest.of("User",
                 Filters.eq("urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department", "x")));
     }
+
+    @Test
+    void structureCheckRejectsSubAttributePathsOnCreate() {
+        var e = assertThrows(solutions.dirx.identity.connector.sdk.api.ConnectorException.class,
+                () -> StructureCheck.requireScalar(new solutions.dirx.identity.connector.sdk.api.CreateRequest(
+                        "User", Identifier.of("u1"), List.of(Attribute.of("mail.value", "a@example.com")))));
+        assertEquals(solutions.dirx.identity.connector.sdk.api.ErrorCode.INVALID_REQUEST, e.getErrorCode());
+    }
 }

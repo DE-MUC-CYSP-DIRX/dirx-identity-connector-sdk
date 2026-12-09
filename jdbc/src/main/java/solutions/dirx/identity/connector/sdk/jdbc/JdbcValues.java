@@ -146,8 +146,8 @@ public final class JdbcValues {
                 case byte[] bytes -> bytes;
                 case BigInteger bi -> bi.bitLength() < 64 ? (Object) bi.longValue() : new BigDecimal(bi);
                 case BigDecimal bd -> bd;
-                case Double d -> new BigDecimal(d.toString());
-                case Float f -> new BigDecimal(f.toString());
+                case Double d -> Double.isFinite(d) ? new BigDecimal(d.toString()) : d.toString();
+                case Float f -> Float.isFinite(f) ? new BigDecimal(f.toString()) : f.toString();
                 case Timestamp ts -> ts.toLocalDateTime().toInstant(ZoneOffset.UTC);
                 case LocalDateTime ldt -> ldt.toInstant(ZoneOffset.UTC);
                 case OffsetDateTime odt -> odt.toInstant();

@@ -125,9 +125,22 @@ class ScimCompatibilityTest {
     }
 
     @Test
+    void rejectsInconsistentPagingMetadata() {
+        assertMalformed("{\"totalResults\":1,\"startIndex\":2,\"Resources\":[{\"id\":\"1\"}]}");
+        assertMalformed("{\"totalResults\":1,\"Resources\":[]}");
+        assertMalformed("{\"totalResults\":-1,\"Resources\":[]}");
+        assertMalformed("{\"totalResults\":\"-1\",\"Resources\":[]}");
+        assertMalformed("{\"itemsPerPage\":-1,\"Resources\":[]}");
+        assertMalformed("{\"itemsPerPage\":\"-1\",\"Resources\":[]}");
+        assertMalformed("{\"startIndex\":0,\"Resources\":[]}");
+        assertMalformed("{\"startIndex\":\"0\",\"Resources\":[]}");
+    }
+
+    @Test
     void acceptsEmptyListResponse() throws ConnectorException {
         assertEquals(List.of(), searchIds("{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],"
                 + "\"totalResults\":0}"));
+        assertEquals(List.of(), searchIds("{\"totalResults\":0,\"Resources\":[]}"));
         assertEquals(List.of(), searchIds("{}"));
     }
 

@@ -49,6 +49,9 @@ public final class StructureCheck {
      */
     public static void requireScalar(CreateRequest request) throws ConnectorException {
         for (Attribute a : request.attributes()) {
+            if (AttributePath.split(a.name())[1] != null) {
+                throw unsupported("sub-attribute path " + a.name());
+            }
             requireScalarValues(a.name(), a.values());
         }
     }

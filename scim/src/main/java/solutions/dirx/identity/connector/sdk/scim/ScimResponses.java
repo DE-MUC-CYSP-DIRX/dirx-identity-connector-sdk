@@ -76,8 +76,17 @@ final class ScimResponses {
             throw malformed("the list response is not a JSON object");
         }
         OptionalLong total = number(page, "totalResults");
-        number(page, "startIndex");
-        number(page, "itemsPerPage");
+        OptionalLong responseStartIndex = number(page, "startIndex");
+        OptionalLong itemsPerPage = number(page, "itemsPerPage");
+        if (total.isPresent() && total.getAsLong() < 0) {
+            throw malformed("totalResults is negative");
+        }
+        if (responseStartIndex.isPresent() && responseStartIndex.getAsLong() < 1) {
+            throw malformed("startIndex is not positive");
+        }
+        if (itemsPerPage.isPresent() && itemsPerPage.getAsLong() < 0) {
+            throw malformed("itemsPerPage is negative");
+        }
         JsonNode resources = page.get("Resources");
         if (resources == null || resources.isNull()) {
             boolean empty = total.isEmpty() || total.getAsLong() == 0 || startIndex > total.getAsLong();
@@ -88,6 +97,13 @@ final class ScimResponses {
         }
         if (!resources.isArray()) {
             throw malformed("Resources is not an array");
+        }
+        if (!resources.isEmpty()) {
+            if (responseStartIndex.isPresent() && responseStartIndex.getAsLong() != startIndex) {
+                throw malformed("startIndex does not match the requested start index");
+            }
+        } else if (total.isPresent() && total.getAsLong() > 0 && startIndex <= total.getAsLong()) {
+            throw malformed("the list response has no Resources but totalResults is " + total.getAsLong());
         }
         List<JsonNode> result = new ArrayList<>(resources.size());
         for (JsonNode resource : resources.values()) {

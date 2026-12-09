@@ -63,6 +63,7 @@ final class WireLog {
 
     private final Pattern formField;
     private final Pattern jsonField;
+    private final Pattern scimPathValue;
 
     WireLog(System.Logger logger, boolean bodies, int maxBodyBytes, Collection<String> extraFields) {
         this.logger = logger;
@@ -75,6 +76,8 @@ final class WireLog {
         String names = fields.stream().map(Pattern::quote).collect(Collectors.joining("|"));
         this.formField = Pattern.compile("(?i)((?:^|[&?\\s])(?:" + names + ")=)[^&\\s]*");
         this.jsonField = Pattern.compile("(?i)(\"(?:" + names + ")\"\\s*:\\s*)(\"(?:[^\"\\\\]|\\\\.)*\"|[^,}\\]\\s]+)");
+        this.scimPathValue = Pattern.compile("(?i)(\\b(?:" + names
+                + ")\\s+(?:eq|ne|co|sw|ew|gt|ge|lt|le)\\s+)(\"(?:[^\"\\\\]|\\\\.)*\"|[^\\s)]+)");
     }
 
     boolean isDebug() {
@@ -199,8 +202,20 @@ final class WireLog {
 
     private void redact(JsonNode node) {
         if (node instanceof ObjectNode object) {
+            String scimPath = "";
+            for (String name : object.propertyNames()) {
+                if (name.equalsIgnoreCase("path") && object.get(name).isString()) {
+                    scimPath = object.get(name).asString();
+                    break;
+                }
+            }
+            boolean sensitivePath = isSensitivePath(scimPath);
             for (String name : List.copyOf(object.propertyNames())) {
                 if (fields.contains(lower(name))) {
+                    object.put(name, MASK);
+                } else if (name.equalsIgnoreCase("path") && object.get(name).isString()) {
+                    object.put(name, redactScimPath(object.get(name).asString()));
+                } else if (sensitivePath && name.equalsIgnoreCase("value")) {
                     object.put(name, MASK);
                 } else {
                     redact(object.get(name));
@@ -209,6 +224,41 @@ final class WireLog {
         } else if (node instanceof ArrayNode array) {
             array.values().forEach(this::redact);
         }
+    }
+
+    private String redactScimPath(String path) {
+        return replace(scimPathValue, "\"" + MASK + "\"", path);
+    }
+
+    private boolean isSensitivePath(String path) {
+        StringBuilder attributePath = new StringBuilder();
+        boolean inSelector = false;
+        boolean quoted = false;
+        boolean escaped = false;
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (inSelector) {
+                if (escaped) {
+                    escaped = false;
+                } else if (quoted && c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    quoted = !quoted;
+                } else if (!quoted && c == ']') {
+                    inSelector = false;
+                }
+            } else if (c == '[') {
+                inSelector = true;
+            } else {
+                attributePath.append(c);
+            }
+        }
+        for (String attribute : attributePath.toString().split("[.:]")) {
+            if (fields.contains(lower(attribute))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String lower(String s) {

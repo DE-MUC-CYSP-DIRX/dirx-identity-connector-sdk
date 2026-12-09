@@ -231,15 +231,32 @@ public class ExampleConnector implements Connector, CreateOp, UpdateOp, DeleteOp
     }
 
     /** Applies a modification (RFC 7644): ADD of a present value and REMOVE of an absent one change nothing. */
-    private static void apply(Map<String, List<Object>> user, Modification mod) {
+    private static void apply(Map<String, List<Object>> user, Modification mod) throws ConnectorException {
         String name = mod.path().attribute();
         List<Object> values = new ArrayList<>(user.getOrDefault(name, List.of()));
         switch (mod.operation()) {
             case REPLACE -> {
-                values.clear();
-                values.addAll(mod.values());
+                if (mod.path().selector() == null) {
+                    values.clear();
+                    values.addAll(mod.values());
+                } else {
+                    List<Object> matching = StructureCheck.matchingValues(values, mod.path().selector(), null);
+                    if (matching.isEmpty()) {
+                        throw noSuchAttribute(name);
+                    }
+                    Object replacement = singleValue(name, mod);
+                    for (int i = 0; i < values.size(); i++) {
+                        if (matchesValue(mod.path().selector(), values.get(i))) {
+                            values.set(i, replacement);
+                        }
+                    }
+                }
             }
             case ADD -> {
+                if (mod.path().selector() != null) {
+                    throw new ConnectorException(ErrorCode.INVALID_REQUEST, "ADD with a selector is not supported "
+                            + "for the scalar attribute " + name);
+                }
                 for (Object v : mod.values()) {
                     if (!values.contains(v)) {
                         values.add(v);
@@ -260,5 +277,21 @@ public class ExampleConnector implements Connector, CreateOp, UpdateOp, DeleteOp
         } else {
             user.put(name, values);
         }
+    }
+
+    private static Object singleValue(String name, Modification mod) throws ConnectorException {
+        if (mod.values().size() != 1) {
+            throw new ConnectorException(ErrorCode.INVALID_REQUEST, "target " + name + " takes exactly one value");
+        }
+        return mod.values().getFirst();
+    }
+
+    private static boolean matchesValue(SearchFilter selector, Object value) {
+        return !StructureCheck.matchingValues(List.of(value), selector, null).isEmpty();
+    }
+
+    private static ConnectorException noSuchAttribute(String name) {
+        return new ConnectorException(ErrorCode.NO_SUCH_ATTRIBUTE, "no value of attribute " + name
+                + " matches the selector");
     }
 }

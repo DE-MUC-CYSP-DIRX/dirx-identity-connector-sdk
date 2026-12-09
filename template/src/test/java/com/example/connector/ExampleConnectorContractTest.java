@@ -120,6 +120,37 @@ class ExampleConnectorContractTest extends ConnectorContractTests {
         }
     }
 
+    @Test
+    void scalarSelectorModificationsFollowRfcSemantics() throws ConnectorException {
+        try (ConnectorTestKit kit = ConnectorTestKit.open(newConnector(), configuration())) {
+            Identifier id = kit.create(new CreateRequest(ExampleConnector.ACCOUNT, Identifier.of("selector-" + UUID.randomUUID()),
+                    List.of(Attribute.of("mail", "first@example.com", "second@example.com", "keep@example.com"))))
+                    .identifier();
+
+            ConnectorException add = assertThrows(ConnectorException.class,
+                    () -> kit.update(ExampleConnector.ACCOUNT, id,
+                            Modification.add("mail[value eq \"first@example.com\"]", "added@example.com")));
+            assertEquals(ErrorCode.INVALID_REQUEST, add.getErrorCode());
+
+            kit.update(ExampleConnector.ACCOUNT, id, Modification.replace(
+                    "mail[value eq \"first@example.com\" or value eq \"second@example.com\"]", "changed@example.com"));
+            assertEquals(List.of("changed@example.com", "changed@example.com", "keep@example.com"),
+                    kit.read(ExampleConnector.ACCOUNT, id).orElseThrow().attribute("mail").orElseThrow().values());
+
+            ConnectorException unmatched = assertThrows(ConnectorException.class,
+                    () -> kit.update(ExampleConnector.ACCOUNT, id,
+                            Modification.replace("mail[value eq \"missing@example.com\"]",
+                                    "changed@example.com", "another@example.com")));
+            assertEquals(ErrorCode.NO_SUCH_ATTRIBUTE, unmatched.getErrorCode());
+
+            ConnectorException multiple = assertThrows(ConnectorException.class,
+                    () -> kit.update(ExampleConnector.ACCOUNT, id,
+                            Modification.replace("mail[value eq \"keep@example.com\"]",
+                                    "changed@example.com", "another@example.com")));
+            assertEquals(ErrorCode.INVALID_REQUEST, multiple.getErrorCode());
+        }
+    }
+
     private static void assertInvalid(org.junit.jupiter.api.function.Executable call) {
         ConnectorException e = assertThrows(ConnectorException.class, call);
         assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());

@@ -124,6 +124,18 @@ class UserApiConnectorContractTest extends ConnectorContractTests {
     }
 
     @Test
+    void equalityFilterUsesSchemaConvertedValue() throws ConnectorException {
+        Identifier id = create(newObject("typed-filter"));
+        kit().update(UserApiConnector.USER, id, Modification.replace("active", true));
+        SERVER.requests.clear();
+        List<ConnectorObject> hits = kit().search(UserApiConnector.USER, Filters.eq("active", " true "));
+        assertTrue(hits.stream().anyMatch(hit -> hit.identifier().equals(id)));
+        assertTrue(SERVER.requests.stream().anyMatch(r -> r.contains("active=true")),
+                () -> "requests: " + SERVER.requests);
+        assertTrue(kit().search(UserApiConnector.USER, Filters.eq("active", "not-a-boolean")).isEmpty());
+    }
+
+    @Test
     void multiValuedAttributeStaysAnArray() throws ConnectorException {
         Identifier id = create(newObject("multi"));
         kit().update(UserApiConnector.USER, id, Modification.add("roles", "writer"));

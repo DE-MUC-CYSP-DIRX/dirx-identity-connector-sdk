@@ -155,7 +155,16 @@ public class UserApiConnector implements Connector, TestOp, SchemaOp, CreateOp, 
         long offset = PageCookies.offset(request.pageCookie(), 0);
         while (true) {
             RestRequest.Builder get = RestRequest.get("users").query("offset", offset).query("limit", limit);
-            serverFilter.ifPresent(f -> get.query(f.attribute(), ValueConversion.toText(f.value())));
+            if (serverFilter.isPresent()) {
+                SearchFilter.Equals f = serverFilter.get();
+                try {
+                    Object value = ValueConversion.convert(f.attribute(), f.value(),
+                            SCHEMA.attribute(f.attribute()).orElseThrow());
+                    get.query(f.attribute(), ValueConversion.toText(value));
+                } catch (ConnectorException e) {
+                    // An unconvertible literal cannot match locally, so leave it to the local filter.
+                }
+            }
             JsonNode page = client.send(get.build()).json();
             List<JsonNode> items = new ArrayList<>(page.path("items").values());
             for (JsonNode item : items) {

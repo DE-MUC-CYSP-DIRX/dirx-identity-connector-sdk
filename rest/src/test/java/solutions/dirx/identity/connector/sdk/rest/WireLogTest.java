@@ -73,6 +73,7 @@ class WireLogTest {
         RestClient c = RestClient.builder(server.uri("/api/")).retryBackoff(Duration.ZERO).logger(logger)
                 .authentication(HttpAuthentication.apiKey("X-Custom", SecretValue.of("k3y")))
                 .defaultHeader("Authorization", "Bearer b3arer")
+                .defaultHeader("X-Custom", "overwritten")
                 .defaultHeader("X-Tenant", "t1")
                 .logBodies(true).logRedactFields(List.of("pin")).build();
 
@@ -100,6 +101,31 @@ class WireLogTest {
     }
 
     @Test
+    void masksAllHeadersWrittenByAuthenticationEvenIfUnchanged() throws Exception {
+        server.on("/api/Users", Reply.of(200, "{}"));
+        HttpAuthentication auth = request -> request
+                .setHeader("x-custom", "same-default-credential")
+                .setHeader("X-Request", "same-request-credential")
+                .header("X-Added", "appended-credential")
+                .headers("X-Bulk", "bulk-credential");
+        RestClient c = RestClient.builder(server.uri("/api/")).logger(logger).logBodies(true)
+                .defaultHeader("X-Custom", "same-default-credential")
+                .defaultHeader("X-Added", "previous")
+                .defaultHeader("X-Bulk", "previous")
+                .defaultHeader("X-Tenant", "visible-tenant")
+                .authentication(auth).build();
+
+        c.send(RestRequest.get("Users").header("x-request", "same-request-credential").build());
+
+        String all = String.join("\n", logger.records);
+        for (String secret : List.of("same-default-credential", "same-request-credential",
+                "appended-credential", "bulk-credential")) {
+            assertFalse(all.contains(secret), () -> secret + " leaked: " + all);
+        }
+        assertTrue(all.contains("visible-tenant"), all);
+    }
+
+    @Test
     void redactsNonJsonBodiesAndTruncates() {
         WireLog log = new WireLog(logger, true, 4096, List.of());
         assertEquals("grant_type=x&client_secret=***&scope=a",
@@ -108,6 +134,35 @@ class WireLogTest {
         WireLog small = new WireLog(logger, true, 20, List.of());
         assertEquals("{\"a\":\"01234567890123... (13 more bytes)", small.body("{\"a\":\"0123456789012345678901234\"}"));
         assertEquals("(empty)", log.body(""));
+    }
+
+    @Test
+    void redactsSensitiveValuesInScimPatchPaths() {
+        WireLog log = new WireLog(logger, true, 4096, List.of("pin"));
+        String body = """
+                {"Operations":[
+                  {"op":"remove","path":"emails[password eq \\"p@ssword\\"]"},
+                  {"op":"remove","path":"emails[pin eq \\"1234\\"]"},
+                  {"op":"replace","path":"pin","value":"5678"},
+                  {"op":"replace","path":"urn:example:User:PaSsWoRd","value":"urn-password"},
+                  {"op":"replace","path":"urn:example:User:credentials[type eq \\"work\\"].PIN","value":["pin-value"]},
+                  {"op":"replace","path":"credentials[type eq \\"a]b\\"].secret","value":{"nested":"secret-value"}},
+                  {"op":"replace","path":"displayName","value":"Visible"}
+                ]}
+                """;
+
+        String redacted = log.body(body);
+
+        assertFalse(redacted.contains("p@ssword"), redacted);
+        assertFalse(redacted.contains("1234"), redacted);
+        assertFalse(redacted.contains("5678"), redacted);
+        assertFalse(redacted.contains("urn-password"), redacted);
+        assertFalse(redacted.contains("pin-value"), redacted);
+        assertFalse(redacted.contains("secret-value"), redacted);
+        assertTrue(redacted.contains("emails[password eq \\\"***\\\"]"), redacted);
+        assertTrue(redacted.contains("emails[pin eq \\\"***\\\"]"), redacted);
+        assertTrue(redacted.contains("\"value\":\"***\""), redacted);
+        assertTrue(redacted.contains("Visible"), redacted);
     }
 
     @Test

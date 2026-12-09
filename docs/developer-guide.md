@@ -240,6 +240,8 @@ details, and never log `SecretValue.reveal()`.
   headers and every header set by the authentication are always masked, as are the JSON
   fields and form parameters `password`, `secret`, `token`, `client_secret`, `access_token`
   and `refresh_token` (case-insensitive). `rest.logRedactFields` adds further field names.
+  SCIM PATCH operation values addressed by these names, including namespaced attributes and
+  subattributes, and selector literals comparing these names are also masked.
   Body logs can still contain personal data; enable them only for troubleshooting.
 
 See the `rest` sample.

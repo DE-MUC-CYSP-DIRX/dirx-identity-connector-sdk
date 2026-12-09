@@ -42,7 +42,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.stream.Collectors;
 import javax.net.ssl.SSLContext;
 import org.jspecify.annotations.Nullable;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
@@ -430,12 +429,9 @@ public final class RestClient implements AutoCloseable {
                 .orElse(HttpRequest.BodyPublishers.noBody()));
         Set<String> authHeaders = Set.of();
         if (log.isTrace()) {
-            Set<String> before = hb.copy().build().headers().map().keySet();
-            authentication.apply(hb);
-            authHeaders = hb.copy().build().headers().map().keySet().stream()
-                    .filter(name -> !before.contains(name))
-                    .map(name -> name.toLowerCase(Locale.ROOT))
-                    .collect(Collectors.toUnmodifiableSet());
+            AuthenticationHeaderTracker tracker = new AuthenticationHeaderTracker(hb);
+            authentication.apply(tracker);
+            authHeaders = tracker.headersWritten();
         } else {
             authentication.apply(hb);
         }
