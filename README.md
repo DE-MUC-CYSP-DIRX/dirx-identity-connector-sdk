@@ -43,6 +43,9 @@ provider returns invalid or incomplete data there, set `scim.discovery=off` (opt
 
 ## Quick start
 
+To use the generic SCIM or JDBC connector without writing code, follow the
+[configuration guide](docs/configuration-guide.md). To build your own connector:
+
 1. Copy [`template/`](template) and follow its README.
 2. Implement your connector. The [developer guide](docs/developer-guide.md) explains how.
 3. Run `gradle build` or `mvn verify`. This runs the contract tests and produces
@@ -65,6 +68,7 @@ public class HelloConnector implements Connector, CreateOp {
 
 ## Documentation
 
+* [Configuration guide](docs/configuration-guide.md): install and configure the generic SCIM and JDBC connectors without writing code.
 * [Developer guide](docs/developer-guide.md): concepts, operations, configuration, errors, testing, packaging and deployment.
 * [API design](docs/api-design.md): the API contract and compatibility rules.
 * [Samples](samples/README.md): CSV, REST, SCIM and JDBC connectors.

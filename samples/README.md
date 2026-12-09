@@ -23,3 +23,6 @@ Each connector is registered for `java.util.ServiceLoader` in
 annotated with `@ConnectorInfo`; this is all that is needed for DirX Identity to discover it.
 
 The samples are not published as Maven artifacts.
+
+The samples show how to write connectors. To use the generic SCIM or JDBC connector as is, with
+configuration only, see the [configuration guide](../docs/configuration-guide.md).

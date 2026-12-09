@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `scim`, `jdbc`: Gradle task `connectorBundle` builds deployable bundles of the generic
+  connectors (`scim-<version>-connector.zip`, `jdbc-<version>-connector.zip`); `assemble` runs
+  it. New [configuration guide](docs/configuration-guide.md) for administrators who use these
+  connectors without writing code.
 - `api`: protocol-neutral structured attribute model (ADR 0001). `ComplexValue` for complex
   attributes; scalar types `BigDecimal` and `Instant`; `AttributeInfo` with sub-attributes,
   canonical values and `caseExact`, and the types `DECIMAL`, `DATE_TIME` and `COMPLEX`;

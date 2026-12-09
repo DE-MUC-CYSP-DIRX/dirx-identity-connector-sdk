@@ -251,6 +251,29 @@ configure(javaModules) {
     tasks.named("check") { dependsOn(verifySdkConventions) }
 }
 
+// Deployable bundles of the generic connectors, so that they can be used without own code
+// (see docs/configuration-guide.md): build/connector/<name>-<version>-connector.zip with a
+// directory <name>/ that contains the connector jar and its runtime dependencies. The SDK API
+// is provided by DirX Identity and is not bundled.
+mapOf("scim" to "dirx-dxi-connector-sdk-scim", "jdbc" to "dirx-dxi-connector-sdk-jdbc").forEach { (name, module) ->
+    project(":$module") {
+        val connectorBundle = tasks.register<Zip>("connectorBundle") {
+            group = "distribution"
+            description = "Assembles the deployable bundle of the generic '$name' connector."
+            archiveFileName.set("$name-${project.version}-connector.zip")
+            destinationDirectory.set(layout.buildDirectory.dir("connector"))
+            into(name) {
+                from(rootProject.files("LICENSE", "NOTICE"))
+                from(tasks.named("jar"))
+                from(configurations.named("runtimeClasspath").map { cfg ->
+                    cfg.filter { !it.name.startsWith("dirx-dxi-connector-sdk-api-") }
+                })
+            }
+        }
+        tasks.named("assemble") { dependsOn(connectorBundle) }
+    }
+}
+
 // Builds the connector template (template/) against the SDK modules of this build,
 // published to the local staging repository. Verifies that the template, i.e. a
 // consumer outside this build, can resolve and use the published artifacts.

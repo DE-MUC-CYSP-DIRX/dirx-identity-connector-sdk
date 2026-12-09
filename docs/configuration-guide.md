@@ -1,0 +1,393 @@
+# Configuration guide: the generic SCIM and JDBC connectors
+
+This guide is for administrators who want to provision a target system with one of the
+connectors that come with the SDK, **without writing code**:
+
+| Connector | SDK Connector Name | Use it for |
+|---|---|---|
+| SCIM 2.0 | `scim` | Any service that offers a SCIM 2.0 API (RFC 7643/7644), for example cloud applications and identity providers |
+| Database (JDBC) | `jdbc` | Accounts and groups stored in tables of a relational database |
+
+You configure both connectors only through properties in DirX Identity. If you need logic that
+cannot be expressed in properties, see the [developer guide](developer-guide.md) instead.
+
+Contents:
+
+1. [Before you start](#1-before-you-start)
+2. [Get the connector bundle](#2-get-the-connector-bundle)
+3. [Install the bundle](#3-install-the-bundle)
+4. [Create the connector configuration](#4-create-the-connector-configuration)
+5. [Configure the SCIM connector](#5-configure-the-scim-connector)
+6. [Configure the JDBC connector](#6-configure-the-jdbc-connector)
+7. [Attribute names in workflows](#7-attribute-names-in-workflows)
+8. [Troubleshooting](#8-troubleshooting)
+
+## 1. Before you start
+
+You need:
+
+* DirX Identity with the Java-based Identity Server (IdS-J) and support for connectors of type
+  **SDK Connector**.
+* Access to the IdS-J host, to copy the bundle and restart the server.
+* For SCIM: the SCIM base URL of the service and credentials (user/password, OAuth 2.0 client,
+  bearer token or API key).
+* For JDBC: the JDBC URL, a database user, and the JDBC driver jar of your database.
+
+## 2. Get the connector bundle
+
+A *connector bundle* is a zip file with one directory that contains the connector and all
+libraries it needs. If your DirX Identity delivery contains `scim-<version>-connector.zip` or
+`jdbc-<version>-connector.zip`, use these files and continue with step 3.
+
+Otherwise, build them from this repository. You need JDK 21 or newer.
+
+```shell
+git clone https://github.com/DE-MUC-CYSP-DIRX/dirx-identity-connector-sdk.git
+cd dirx-identity-connector-sdk
+./gradlew :dirx-dxi-connector-sdk-scim:connectorBundle :dirx-dxi-connector-sdk-jdbc:connectorBundle
+```
+
+On Windows, use `.\gradlew.bat`. The bundles are created here:
+
+| Bundle | File |
+|---|---|
+| SCIM | `scim/build/connector/scim-<version>-connector.zip` |
+| JDBC | `jdbc/build/connector/jdbc-<version>-connector.zip` |
+
+The bundles do not contain the SDK API, because DirX Identity provides it. The JDBC bundle
+does not contain a JDBC driver; you add it in step 3.
+
+## 3. Install the bundle
+
+1. Unzip the bundle on the IdS-J host into `<IdS-J install>/connectors/`. This creates
+   `connectors/scim/` or `connectors/jdbc/`.
+2. **JDBC only:** copy the JDBC driver jar of your database into `connectors/jdbc/`, for
+   example `postgresql-42.7.4.jar`, `mssql-jdbc-12.8.1.jre11.jar` or `ojdbc11.jar`.
+3. Restart IdS-J. Loaded bundles are cached until the next restart, so restart IdS-J
+   whenever you add, replace or remove files in a bundle directory.
+
+You can install a bundle more than once under different directory names, for example
+`connectors/jdbc-hr/` and `connectors/jdbc-erp/` with different drivers.
+
+## 4. Create the connector configuration
+
+In the DirX Identity Manager, create a Java real-time workflow whose connector is of type
+**SDK Connector**. Configure the connector as follows.
+
+### 4.1 General settings
+
+| Setting | SCIM | JDBC |
+|---|---|---|
+| **SDK Connector Name** (`sdkConnectorName`) | `scim` | `jdbc` |
+| **Connector Bundle Path** (`sdkConnectorPath`) | `connectors/scim` | `connectors/jdbc` |
+| **Default Object Type** | `User` | an object type of `jdbc.tables`, for example `Account` |
+| **Secret Properties** (`sdkSecretProperties`) | `bearerToken` or `apiKey`, if you use them | usually empty |
+| **Secret Attributes** | attributes besides `userPassword` whose values are secrets | the same |
+
+A relative **Connector Bundle Path** is resolved against the IdS-J working directory; you can
+also enter an absolute path. Instead of the SDK Connector Name, you can set **SDK Connector
+Class** (`sdkConnectorClass`) to `solutions.dirx.identity.connector.sdk.scim.ScimConnector` or
+`solutions.dirx.identity.connector.sdk.jdbc.JdbcConnector`.
+
+### 4.2 Connection settings
+
+The connection settings come from the connected directory and the bind profile:
+
+| Setting | SCIM | JDBC |
+|---|---|---|
+| URL | SCIM base URL, for example `https://scim.example.com/scim/v2` | JDBC URL, for example `jdbc:postgresql://db.example.com:5432/hr` |
+| User / password | Basic credentials, or the client id and secret for OAuth 2.0 | database user and password |
+| SSL | if set, the URL (and the token URL) must use `https` | not used; configure TLS in the JDBC URL or with `jdbc.property.*` |
+| Key store / trust store | client certificate and trusted CAs (PKCS#12 or JKS) | not used |
+
+### 4.3 Custom properties
+
+Everything else is configured with *custom properties*, which are name/value pairs in the
+connector configuration. Sections 5 and 6 list them.
+
+* **Names** are case-insensitive: `scim.pageSize` and `SCIM.PAGESIZE` are the same property.
+* **Multi-valued properties** take one value per mapping. Enter each mapping, such as
+  `Account=accounts`, as a separate value of the property. Do not join several mappings into
+  one value.
+* **Booleans** accept `true`, `yes`, `on`, `1` and `false`, `no`, `off`, `0`.
+* **Durations** are ISO-8601 durations such as `PT30S` or a number of milliseconds such as
+  `30000`.
+* **Secrets:** custom properties that contain secrets (`bearerToken`, `apiKey`) must be listed
+  in **Secret Properties**, so that DirX Identity treats them as secrets and passes them to the
+  connector as such. The connection password and the key and trust store passwords are always
+  secrets.
+
+### 4.4 Test the configuration
+
+Restart IdS-J, then run the connector's test operation, or start the workflow with a single
+object. The test operation checks the configuration and the connection:
+
+* SCIM reads `ServiceProviderConfig` (see `scim.testPath`).
+* JDBC checks the connection (or runs `jdbc.testQuery`) and reads the metadata of every table
+  in `jdbc.tables`.
+
+Configuration errors are reported with the error code `CONFIGURATION` and a message that names
+the property. See [Troubleshooting](#8-troubleshooting).
+
+## 5. Configure the SCIM connector
+
+### 5.1 Step by step
+
+1. **Connection URL.** Enter the SCIM base URL, without the resource path: the URL below which
+   the service offers `/Users`, `/Groups` and `/ServiceProviderConfig`.
+2. **Authentication.** Choose the authentication with `authType`:
+
+   | `authType` | What you configure |
+   |---|---|
+   | `basic` (default if a user is set) | connection user and password |
+   | `oauth2` | `tokenUrl`; connection user = client id; connection password = client secret; optional `scope` and `clientCredentialsInBody=true` if the token endpoint expects the credentials in the request body |
+   | `bearer` | custom property `bearerToken`, listed in **Secret Properties** |
+   | `apikey` | custom property `apiKey`, listed in **Secret Properties**; optional `apiKeyHeader` (default `X-API-Key`) |
+   | `none` (default if no user is set) | nothing |
+
+3. **Object types.** By default, the connector supports the object types `User` (endpoint
+   `/Users`) and `Group` (endpoint `/Groups`). Keep these names, or map your own object types
+   with `scim.endpoints` or `scim.resourceTypes` (see 5.3).
+4. **Identifier on create.** The connector identifies objects by the SCIM `id`, which the
+   service assigns. If the service expects the identifier of DirX Identity in an attribute, for
+   example in `userName`, set `scim.createIdentifierAttribute=userName`.
+5. **Provider quirks.** Check the table in 5.2 and set the properties your service needs.
+6. **Test** as described in 4.4.
+
+A minimal configuration for a standard SCIM service with OAuth 2.0:
+
+| Property | Value |
+|---|---|
+| URL (connection) | `https://scim.example.com/scim/v2` |
+| User / password (bind profile) | client id / client secret |
+| `authType` | `oauth2` |
+| `tokenUrl` | `https://login.example.com/oauth2/token` |
+| `scope` | `scim.read scim.write` |
+
+### 5.2 Adapting to the SCIM service
+
+Many services deviate from the SCIM standard. Set these properties when you observe the
+symptom:
+
+| Symptom | Property |
+|---|---|
+| Errors or wrong attribute types caused by the service's `/Schemas` or `/ResourceTypes` | `scim.discovery=off`; optionally provide corrected definitions in `scim.schemaDefinitions` |
+| `415 Unsupported Media Type` | `scim.contentType=application/json` |
+| The service does not support `PATCH` | `scim.updateMethod=put` |
+| PATCH with filters such as `emails[type eq "work"]` fails, or removing a missing value fails with `noTarget` | `scim.valuePathPatch=replaceAttribute` |
+| The test fails because `/ServiceProviderConfig` does not exist | `scim.testPath` set to a path that exists, for example `Users?count=1` |
+| A custom attribute is sent as a string but the service expects a number or boolean | `scim.attributeTypes`, for example `costCenter=integer` |
+| A custom attribute must always be sent as an array | `scim.multiValuedAttributes` |
+| Filters on a custom numeric or boolean attribute fail | `scim.nonStringAttributes` |
+| Timeouts | `requestTimeout`, `connectTimeout` |
+
+### 5.3 Object types, extensions and custom schemas
+
+* **Different object type names.** `scim.endpoints` maps object types to endpoints, one value
+  per object type: `Account=Users` and `Group=Groups`. Object types without a mapping use their
+  own name as the endpoint.
+* **Schema extensions.** `scim.resourceTypes` defines an object type with its endpoint, core
+  schema and extensions, one value per object type:
+
+  ```
+  Account=Users;schema=urn:ietf:params:scim:schemas:core:2.0:User;extensions=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User
+  ```
+
+  Separate several extensions with commas. Use `requiredExtensions=` for extensions that every
+  object must have.
+* **Custom schemas.** By default, the connector reads the schemas of the service from
+  `/ResourceTypes` and `/Schemas` on first use (`scim.discovery=lazy`), or with `init` when the
+  connector starts. If reading them fails, the connector uses the built-in RFC 7643 schemas
+  and the configured definitions. If the service has no
+  or broken schema endpoints, set `scim.discovery=off` and put RFC 7643 `Schema` or
+  `ResourceType` definitions into `scim.schemaDefinitions`. Each value is either inline JSON or
+  the path of a JSON file on the IdS-J host.
+
+### 5.4 Property reference
+
+| Property | Default | Meaning |
+|---|---|---|
+| `authType` | `basic` with a user, else `none` | `none`, `basic`, `bearer`, `apikey` or `oauth2` |
+| `tokenUrl` | – | OAuth 2.0 token endpoint (`oauth2`) |
+| `scope` | – | OAuth 2.0 scope (`oauth2`) |
+| `clientCredentialsInBody` | `false` | send client id and secret in the token request body instead of a Basic header |
+| `bearerToken` | – | bearer token (`bearer`); secret |
+| `apiKey` | – | API key (`apikey`); secret |
+| `apiKeyHeader` | `X-API-Key` | header that carries the API key |
+| `connectTimeout` | `PT30S` | connect timeout |
+| `requestTimeout` | `PT60S` | request timeout |
+| `maxRetries` | `2` | retries after `429`, `502`, `503`, `504` and connection errors |
+| `scim.endpoints` | `User=Users`, `Group=Groups` | multi-valued `objectType=path` |
+| `scim.resourceTypes` | core `User` and `Group` | multi-valued `objectType=endpoint;schema=uri[;extensions=uri,…][;requiredExtensions=uri,…]` |
+| `scim.discovery` | `lazy` | `lazy`, `init` or `off` |
+| `scim.schemaDefinitions` | – | multi-valued; inline JSON or file path |
+| `scim.attributeTypes` | – | multi-valued `name=type` with `string`, `boolean`, `integer`, `decimal`, `dateTime`, `binary`, `reference` or `complex` |
+| `scim.multiValuedAttributes` | – | multi-valued; attributes always sent as arrays |
+| `scim.nonStringAttributes` | from the schema | multi-valued; attributes written unquoted in filters |
+| `scim.strictSchema` | `false` | reject attributes unknown to the schema instead of sending them |
+| `scim.inferValueTypes` | `false` | send values of unknown attributes that look like booleans or numbers as such |
+| `scim.createIdentifierAttribute` | – | attribute that receives the identifier on create, for example `userName` |
+| `scim.updateMethod` | `patch` | `patch` or `put` |
+| `scim.valuePathPatch` | `native` | `native` or `replaceAttribute` |
+| `scim.pageSize` | `100` | page size of searches |
+| `scim.testPath` | `ServiceProviderConfig` | path read by the test operation |
+| `scim.contentType` | `application/scim+json` | content type of requests |
+| `rest.logBodies` | `false` | log requests and responses at `TRACE`, with secrets masked |
+| `rest.logMaxBodyBytes` | `4096` | maximum logged body size |
+| `rest.logRedactFields` | – | multi-valued; further JSON fields to mask in logs |
+
+### 5.5 Example: Users with the enterprise extension, and Groups
+
+| Property | Value(s) |
+|---|---|
+| URL (connection) | `https://scim.example.com/scim/v2` |
+| `authType` | `bearer` |
+| `bearerToken` | the token; `bearerToken` listed in **Secret Properties** |
+| `scim.resourceTypes` | `Account=Users;schema=urn:ietf:params:scim:schemas:core:2.0:User;extensions=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User` |
+| `scim.endpoints` | `Group=Groups` |
+| `scim.createIdentifierAttribute` | `userName` |
+| Default Object Type | `Account` |
+
+Workflows then write attributes such as `userName`, `name.givenName`, `emails@work` and
+`urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department` (see section 7).
+Group membership is written either on the group as `members` or on the user as `groups`.
+
+## 6. Configure the JDBC connector
+
+### 6.1 Step by step
+
+1. **Driver.** Copy the driver jar into the bundle directory (step 3). Drivers register
+   themselves; set `jdbc.driver` to the driver class only if yours does not.
+2. **Connection.** Enter the JDBC URL as the connection URL, and the database user and password
+   in the bind profile. Further driver settings go into `jdbc.property.<name>` properties, for
+   example `jdbc.property.ssl=true`.
+3. **Tables.** Map each object type to a table with `jdbc.tables`, one value per object type,
+   for example `Account=accounts` and `Group=hr.groups`. Table names may be schema-qualified.
+   The object types are the names before `=`.
+4. **Key columns.** Each row is an object, identified by the value of its key column. By
+   default, this is the table's primary key. If the table has no single-column primary key, set
+   `jdbc.keyColumns`, for example `Group=name`. On create, the identifier from DirX Identity is
+   written to the key column.
+5. **Paging.** Keep the default `offset-fetch` for PostgreSQL, Oracle 12c+, SQL Server 2012+,
+   Db2 and H2/HSQLDB. Set `jdbc.paging=limit-offset` for MySQL, MariaDB and SQLite.
+6. **Attributes.** Every other column is an attribute with the column's name (case-insensitive).
+   You only need mappings for renamed columns, complex attributes and multi-valued attributes
+   (see 6.2).
+7. **Test** as described in 4.4.
+
+A minimal configuration for PostgreSQL:
+
+| Property | Value(s) |
+|---|---|
+| URL (connection) | `jdbc:postgresql://db.example.com:5432/hr` |
+| User / password (bind profile) | database user and password |
+| `jdbc.tables` | `Account=accounts`, `Group=groups` |
+| `jdbc.keyColumns` | `Group=name` (only if `groups` has no primary key) |
+| Default Object Type | `Account` |
+
+### 6.2 Complex and multi-valued attributes
+
+* **Renamed columns and complex attributes in the main table.** `jdbc.attributeColumns` maps an
+  attribute or sub-attribute to a column, one value per mapping:
+  `User.userName=username`, `User.name.givenName=given_name`, `User.name.familyName=family_name`.
+* **Multi-valued attributes in child tables.** `jdbc.childTables` maps a multi-valued attribute
+  to a child table with a foreign-key column, one row per value:
+  * `User.emails=user_email:user_id`: complex values; each other column of `user_email` is a
+    sub-attribute. Rename them with `jdbc.attributeColumns`, for example
+    `User.emails.value=address` and `User.emails.primary=is_primary`.
+  * `User.roles=user_role:user_id:scalar`: plain values; the table must have exactly one value
+    column besides the foreign key.
+
+Example tables and configuration:
+
+```sql
+CREATE TABLE users      (id VARCHAR(64) PRIMARY KEY, username VARCHAR(100),
+                         given_name VARCHAR(100), family_name VARCHAR(100));
+CREATE TABLE user_email (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                         user_id VARCHAR(64) NOT NULL REFERENCES users (id),
+                         address VARCHAR(100), type VARCHAR(16), is_primary BOOLEAN);
+CREATE TABLE user_role  (user_id VARCHAR(64) NOT NULL REFERENCES users (id),
+                         role VARCHAR(32) NOT NULL);
+```
+
+| Property | Value(s) |
+|---|---|
+| `jdbc.tables` | `User=users` |
+| `jdbc.attributeColumns` | `User.userName=username`, `User.name.givenName=given_name`, `User.name.familyName=family_name`, `User.emails.value=address`, `User.emails.primary=is_primary` |
+| `jdbc.childTables` | `User.emails=user_email:user_id`, `User.roles=user_role:user_id:scalar` |
+
+Each create, update and delete runs in one transaction. Deleting an object deletes its child
+rows first. Renaming an object (changing the key) with child rows requires foreign keys with
+`ON UPDATE CASCADE`.
+
+### 6.3 Property reference
+
+| Property | Default | Meaning |
+|---|---|---|
+| `jdbc.tables` | **required** | multi-valued `objectType=table` |
+| `jdbc.keyColumns` | primary key | multi-valued `objectType=column` |
+| `jdbc.attributeColumns` | – | multi-valued `objectType.attribute[.sub]=column` |
+| `jdbc.childTables` | – | multi-valued `objectType.attribute=table:foreignKey[:scalar]` |
+| `jdbc.driver` | – | driver class, only for drivers that do not register themselves |
+| `jdbc.queryTimeout` | `0` (none) | statement timeout in seconds |
+| `jdbc.testQuery` | – | SQL run by the test operation, for example `SELECT 1` |
+| `jdbc.paging` | `offset-fetch` | `offset-fetch` or `limit-offset` |
+| `jdbc.property.<name>` | – | passed to the driver as `<name>` |
+
+### 6.4 JDBC URLs and paging by database
+
+| Database | URL example | `jdbc.paging` |
+|---|---|---|
+| PostgreSQL | `jdbc:postgresql://host:5432/db` | `offset-fetch` |
+| Microsoft SQL Server | `jdbc:sqlserver://host:1433;databaseName=db;encrypt=true` | `offset-fetch` |
+| Oracle | `jdbc:oracle:thin:@//host:1521/service` | `offset-fetch` |
+| MySQL | `jdbc:mysql://host:3306/db` | `limit-offset` |
+| MariaDB | `jdbc:mariadb://host:3306/db` | `limit-offset` |
+
+## 7. Attribute names in workflows
+
+DirX Identity works with flat attribute names. The SDK Connector translates them into the
+structured attributes of the connector:
+
+| Name in DirX Identity | Meaning |
+|---|---|
+| `userName`, `displayName`, `active` | simple attribute |
+| `name.givenName` | sub-attribute `givenName` of the complex attribute `name` |
+| `emails@work` | `value` of the `emails` element with `type` `work` |
+| `addresses@work.locality` | `locality` of the `addresses` element with `type` `work` |
+| `members.value` | `value` of all elements of `members` |
+| `urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department` | attribute of a schema extension |
+| `active{b}`, `level{n}`, `employeeNumber{s}` | value sent as boolean, number or string when the target schema does not define the attribute |
+
+To use simpler names in workflows, define aliases with the multi-valued property
+`flat.attributeAliases`, for example `workMail=emails@work` and
+`department=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department`.
+
+For JDBC, the attribute names are the column names, or the names mapped in 6.2.
+
+## 8. Troubleshooting
+
+| Message or symptom | Cause and fix |
+|---|---|
+| Connector `scim`/`jdbc` not found | Check **Connector Bundle Path** and **SDK Connector Name**, and restart IdS-J after installing the bundle. |
+| `the connection URL is missing` / `the JDBC URL is required` | Set the URL in the connection settings. |
+| `invalid connection URL (must be an http or https URI)` | Use the full SCIM base URL, including `https://`. |
+| `SSL is required by connection settings, but URL scheme is not https` | Use an `https` URL, or clear SSL. |
+| `the configuration lacks the bearerToken` (or `apiKey`, `tokenUrl`, `connection user`) | Set the property that `authType` needs (5.1); list `bearerToken` and `apiKey` in **Secret Properties**. |
+| `unknown authType` | Use `none`, `basic`, `bearer`, `apikey` or `oauth2`. |
+| A table or endpoint name such as `accounts,Group=groups` appears in errors | A multi-valued property contains several mappings in one value. Enter one mapping per value. |
+| `… expected objectType=path but got …`, `… entries must have the form objectType=name …` | A mapping lacks the `=` or one of its sides. |
+| `jdbc.tables is required` | Map at least one object type to a table. |
+| `No suitable driver` or `JDBC driver … not found` | Copy the driver jar into the bundle directory and restart IdS-J; check the URL prefix and `jdbc.driver`. |
+| JDBC: `unsupported object type …` | The workflow uses an object type that is not in `jdbc.tables`. Check the mappings and the **Default Object Type**. |
+| SCIM: `404` for an unexpected path such as `/Account` | The object type has no endpoint mapping, so its name is used as the path. Add it to `scim.endpoints` or `scim.resourceTypes`. |
+| JDBC paging errors such as a syntax error near `OFFSET` | Set `jdbc.paging=limit-offset` (MySQL, MariaDB, SQLite). |
+| SCIM: unexpected `400` responses | Set `rest.logBodies=true` and the log level of the connector to `TRACE`, and check the request; see 5.2 for common fixes. Switch body logging off again afterwards, because the bodies can contain personal data. |
+| `scim.attributeAliases is no longer supported` | Rename the property to `flat.attributeAliases`. |
+| `scim.typedReplace is no longer supported` | Use `scim.valuePathPatch`. |
+
+Errors returned by the target are mapped to provisioning errors such as `ALREADY_EXISTS`,
+`NOT_FOUND`, `INVALID_CREDENTIALS` or `PERMISSION_DENIED`. The SCIM connector retries
+temporary failures (`429`, `502`, `503`, `504`, connection errors) up to `maxRetries` times;
+if they persist, and for timeouts, it reports a retryable error, so that DirX Identity retries
+the operation later.

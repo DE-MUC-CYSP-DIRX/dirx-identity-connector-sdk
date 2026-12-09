@@ -1,7 +1,9 @@
 # Developer guide
 
 This guide explains how to write, test, package and deploy a DirX Identity connector with the
-Connector SDK. The formal API contract is in [api-design.md](api-design.md).
+Connector SDK. The formal API contract is in [api-design.md](api-design.md). To use the generic
+SCIM or JDBC connector without writing code, see the
+[configuration guide](configuration-guide.md).
 
 ## 1. How DirX Identity uses your connector
 
@@ -277,7 +279,7 @@ applies atomically. A `noTarget` answer becomes `NO_SUCH_ATTRIBUTE`.
 | Property | Meaning |
 |---|---|
 | `scim.resourceTypes` | Resource types of object types, for example `Account=Users;schema=urn:ietf:params:scim:schemas:core:2.0:User;extensions=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User` (also `requiredExtensions=`) |
-| `scim.endpoints` | Object type to endpoint mapping, for example `Account=/Users,Group=/Groups` |
+| `scim.endpoints` | Object type to endpoint mappings, one value per object type, for example `Account=/Users` and `Group=/Groups` |
 | `scim.discovery` | Schema discovery: `lazy` (default), `init` or `off` |
 | `scim.schemaDefinitions` | RFC 7643 `Schema` and `ResourceType` definitions, inline JSON or file paths |
 | `scim.attributeTypes` | Attribute type overrides, for example `costCenter=integer` |
