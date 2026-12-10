@@ -63,6 +63,7 @@ capabilities via `instanceof`. Unsupported operations surface as
 | `SearchOp` | `SearchResult search(SearchRequest r, ResultHandler h)` | streaming via handler, optional paging |
 | `SchemaOp` | `Schema schema()` | optional schema discovery |
 | `TestOp` | `void test()` | connectivity check used by "test connection" |
+| `ActionOp` | `ActionResult execute(ActionRequest r)` | named target action, e.g. a stored procedure; SPML `extendedRequest`; since 2.1 |
 
 The request and result types are immutable records. New optional fields can be added in
 minor versions without breaking implementors.

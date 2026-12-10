@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `api`: capability `ActionOp` (`ActionRequest`, `ActionResult`) for named target actions such as
+  stored procedures; DirX Identity maps SPML `extendedRequest` to it. New API, hence version
+  2.1.0. A class that implements it cannot be loaded by hosts with API 2.0.
 - `scim`, `jdbc`: Gradle task `connectorBundle` builds deployable bundles of the generic
   connectors (`scim-<version>-connector.zip`, `jdbc-<version>-connector.zip`); `assemble` runs
   it. New [configuration guide](docs/configuration-guide.md) for administrators who use these
