@@ -624,8 +624,9 @@ public class ScimConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
 
     @Override
     public void test() throws ConnectorException {
+        RestClient c = requireClient();
         assert testPath != null;
-        requireClient().send(RestRequest.get(testPath).build());
+        c.send(RestRequest.get(testPath).build());
     }
 
     /**
