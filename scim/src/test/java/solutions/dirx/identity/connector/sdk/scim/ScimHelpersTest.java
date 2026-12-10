@@ -123,7 +123,7 @@ class ScimHelpersTest {
     }
 
     @Test
-    void scimConnectorRejectsBlankEndpointMappingAndGuardsLifecycle() {
+    void scimConnectorRejectsBlankEndpointMappingAndGuardsLifecycle() throws ConnectorException {
         ScimConnector connector = new ScimConnector();
         ConnectorException uninit = assertThrows(ConnectorException.class, connector::test);
         assertEquals(ErrorCode.CONFIGURATION, uninit.getErrorCode());
@@ -136,6 +136,15 @@ class ScimHelpersTest {
         ConnectorException bad = assertThrows(ConnectorException.class, () -> connector.init(
                 solutions.dirx.identity.connector.sdk.api.config.ConnectorContext.of("scim-test", badConfig)));
         assertEquals(ErrorCode.CONFIGURATION, bad.getErrorCode());
+        assertEquals(ErrorCode.CONFIGURATION, assertThrows(ConnectorException.class, connector::test).getErrorCode());
+
+        var config = solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration.builder()
+                .connection(solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings.builder()
+                        .url("http://localhost:1").build())
+                .build();
+        connector.init(solutions.dirx.identity.connector.sdk.api.config.ConnectorContext.of("scim-test", config));
+        connector.close();
+        assertEquals(ErrorCode.CONFIGURATION, assertThrows(ConnectorException.class, connector::test).getErrorCode());
     }
 
     @Test

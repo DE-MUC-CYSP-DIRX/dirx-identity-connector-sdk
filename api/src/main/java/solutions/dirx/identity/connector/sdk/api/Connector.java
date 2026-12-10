@@ -25,7 +25,7 @@ import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
  *
  * <p>A connector additionally implements the capability interfaces of the operations it
  * supports: {@link CreateOp}, {@link UpdateOp}, {@link DeleteOp}, {@link SearchOp},
- * {@link SchemaOp} and {@link TestOp}.
+ * {@link SchemaOp}, {@link TestOp} and {@link ActionOp}.
  *
  * <h2>Lifecycle and threading</h2>
  * <ul>

@@ -84,6 +84,7 @@ calls to missing operations as "unsupported operation".
 | `SearchOp` | read and search objects. Stream them to the `ResultHandler`, and return `SearchResult.done()` or `SearchResult.nextPage(cookie)`. |
 | `TestOp` | do a cheap connectivity check. |
 | `SchemaOp` | describe object types and attributes (optional). |
+| `ActionOp` | run a named action such as a stored procedure (SPML `extendedRequest`; since API 2.1). Hosts with API 2.0 cannot load a class that implements it: if your connector must run there too, implement it in a subclass that you do not register in `META-INF/services` and configure by class name. |
 
 ### Object types and identifiers
 
