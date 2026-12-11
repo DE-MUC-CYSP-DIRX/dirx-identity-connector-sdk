@@ -98,8 +98,8 @@ public final class SqlErrorMapper {
 
     /**
      * Maps an exception and removes secret values from the database message. If a secret appears in
-     * a message of the exception or of its chained exceptions, the cause of the result is a sanitized
-     * copy instead of the original exception.
+     * a message of the exception or of its chained or suppressed exceptions, the cause of the result
+     * is a sanitized copy instead of the original exception.
      *
      * @param operation a short description of the failed operation, used in the message
      * @param e         the exception
@@ -256,6 +256,7 @@ public final class SqlErrorMapper {
             if (t.getCause() != null) {
                 pending.add(t.getCause());
             }
+            Collections.addAll(pending, t.getSuppressed());
             if (t instanceof SQLException sql && sql.getNextException() != null) {
                 pending.add(sql.getNextException());
             }

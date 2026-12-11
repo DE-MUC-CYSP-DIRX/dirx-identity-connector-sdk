@@ -25,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.SQLInvalidAuthorizationSpecException;
@@ -129,6 +131,37 @@ class SqlErrorMapperTest {
         SQLException cause = assertInstanceOf(SQLException.class, mapped.getCause());
         assertNotSame(e, cause);
         assertNull(cause.getCause());
+    }
+
+    @Test
+    void secretInSuppressedExceptionSanitizesTheCause() {
+        SQLException e = new SQLException("execution failed", "42000");
+        SQLException next = new SQLException("next");
+        e.setNextException(next);
+        IllegalStateException suppressed = new IllegalStateException("cleanup failed");
+        suppressed.addSuppressed(new IllegalStateException("cleanup token=hidden-value"));
+        next.addSuppressed(suppressed);
+        ConnectorException mapped = SqlErrorMapper.map("update", e, List.of("hidden-value"));
+        assertNotSame(e, mapped.getCause());
+        StringWriter trace = new StringWriter();
+        mapped.printStackTrace(new PrintWriter(trace));
+        assertFalse(trace.toString().contains("hidden-value"));
+    }
+
+    @Test
+    void suppressedExceptionsWithoutSecretsKeepTheCause() {
+        SQLException e = new SQLException("execution failed");
+        e.addSuppressed(new SQLException("cleanup failed"));
+        assertSame(e, SqlErrorMapper.map("update", e, List.of("secret")).getCause());
+    }
+
+    @Test
+    void suppressedExceptionsBeyondTheLimitSanitizeTheCause() {
+        SQLException e = new SQLException("execution failed");
+        for (int i = 0; i < 100; i++) {
+            e.addSuppressed(new SQLException("cleanup " + i));
+        }
+        assertNotSame(e, SqlErrorMapper.map("update", e, List.of("secret")).getCause());
     }
 
     @Test
