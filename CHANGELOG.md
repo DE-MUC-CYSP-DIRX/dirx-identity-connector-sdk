@@ -8,6 +8,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `jdbc`: the module is now also a library for own JDBC connectors. New abstract
+  `JdbcConnectorBase` with the shared runtime of `JdbcConnector`: connection configuration with
+  overridable `url`/`user`/`password`/`driverPropertyName`, driver loading, one lazily opened
+  connection with the hooks `connected`/`disconnected`, `prepare`/`bind` with timeout, `test()`,
+  `secrets()` and `failure`/`mapError`. `SqlErrorMapper` gains `map(String, SQLException,
+  Collection<String>)`, which replaces secret values with `***` in the message and the cause, and
+  `sqlState(SQLException)`. It now takes the SQLSTATE from the `getNextException()` chain and
+  also maps `HYT00`/`HYT01` to retryable `TIMEOUT`, `SQLInvalidAuthorizationSpecException`, SQL
+  Server error 18456 and Oracle `ORA-01017` to `INVALID_CREDENTIALS`, duplicates reported as
+  `SQLIntegrityConstraintViolationException` or with "unique"/"duplicate" in the message to
+  `ALREADY_EXISTS`, and class `07` to `INVALID_REQUEST`. New public API in `jdbc`, hence
+  version 2.4.0; the connector API is unchanged and `jdbc` still runs with API 2.0.
 - `rest`: HTTP proxy support with properties `proxyHost`, `proxyPort` (default 8080),
   `proxyUser` and secret `proxyPassword` (preemptive Basic proxy authentication, also for OAuth2
   token requests), and `RestClient.Builder.proxy(...)`/`proxyCredentials(...)`. Bearer token
@@ -89,6 +101,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `jdbc`: the module jar no longer registers `JdbcConnector` in
+  `META-INF/services`, so that a connector that bundles the module registers only itself. The
+  `jdbc` bundle (`connectorBundle`) contains a separate registration jar
+  `dirx-dxi-connector-sdk-jdbc-registration-<version>.jar`; on the module path, the module still
+  provides the connector. Connectors that extend `JdbcConnector` keep their own registration.
+- `jdbc`: `JdbcConnector` reports connection failures other than a failed login as retryable
+  `CONNECTION_FAILED`, also when `test()` finds the connection invalid; it redacts the password
+  and secret `jdbc.property.*` values in messages; and it instantiates the `jdbc.driver` class and
+  connects with it directly instead of only loading it. Without `jdbc.driver`, a driver registered
+  as `java.sql.Driver` service of the connector's class loader is preferred over `DriverManager`.
+  A `jdbc.driver` that cannot be loaded reports `cannot load the JDBC driver …`.
+- `jdbc`: `SqlErrorMapper.isConnectionFailure` also returns `true` for a class `08` SQLSTATE taken from
+  the `getNextException` chain (the first non-empty one) and for `SQLTransientConnectionException`.
 - `api` (incompatible, 1.x is unreleased): `Modification` has RFC 7644 semantics with
   `Operation { ADD, REPLACE, REMOVE }` and an `AttributePath`. `DELETE` is gone: REMOVE takes no
   values, and `Modification.removeValues(attribute, values…)` removes specific values with a

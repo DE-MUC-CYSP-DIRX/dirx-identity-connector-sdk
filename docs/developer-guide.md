@@ -331,17 +331,40 @@ of the enterprise extension with qualified names.
 `JdbcConnector` maps object types to tables. It translates filters to parameterized SQL and
 pages with `OFFSET`/`FETCH`.
 
+The module is also a library. `JdbcConnectorBase` contains the runtime that `JdbcConnector` is
+built on, for connectors with their own table or procedure logic: configuration of the
+connection (`url`, `user`, `password` and `driverPropertyName` can be overridden), driver
+loading, one lazily opened connection (`connection()`, `closeConnection()`, hooks `connected` and
+`disconnected`), `prepare` with timeout and `bind`, `test()`, and `failure`/`mapError`, which map
+`SQLException`s with `SqlErrorMapper` and replace the password and secret driver properties with
+`***`. It does not synchronize. A failed login when connecting is `INVALID_CREDENTIALS`, any other
+connection failure a retryable `CONNECTION_FAILED`.
+
+The module jar registers no connector, so that a connector built on it registers only itself in
+its own `META-INF/services/solutions.dirx.identity.connector.sdk.api.Connector`. The generic
+connector is registered by a separate jar in the `jdbc` bundle (on the module path, the module
+still provides it).
+
 | Property | Meaning |
 |---|---|
 | `jdbc.tables` | Object type to table mapping |
 | `jdbc.keyColumns` | Key column per table |
 | `jdbc.attributeColumns` | Optional: sub-attribute of a single-valued complex attribute in a main-table column, or a renamed column, for example `User.name.givenName=given_name` |
 | `jdbc.childTables` | Optional: multi-valued attribute in a child table with a foreign-key column, one row per value, for example `User.emails=user_email:user_id` (complex, one column per sub-attribute) or `User.roles=user_role:user_id:scalar` |
-| `jdbc.driver` | Optional JDBC driver class |
+| `jdbc.driver` | Optional JDBC driver class; it is instantiated and used directly. Without it, a driver registered as `java.sql.Driver` service that accepts the URL is used, else `DriverManager` |
 | `jdbc.queryTimeout` | Query timeout |
 | `jdbc.testQuery` | Query used by `test()` |
 | `jdbc.paging` | Paging mode |
-| `jdbc.property.*` | Passed to the JDBC driver |
+| `jdbc.property.*` | Passed to the JDBC driver; secret ones are revealed only for the driver |
+
+`SqlErrorMapper` takes the SQLSTATE from the chain of `getNextException()`. It maps timeouts
+(`SQLTimeoutException`, `HYT00`, `HYT01`) to retryable `TIMEOUT`; login failures (class `28`,
+`SQLInvalidAuthorizationSpecException`, SQL Server 18456, Oracle `ORA-01017`) to
+`INVALID_CREDENTIALS`; unique violations to `ALREADY_EXISTS` and other class `23` and class `22`
+errors to `SCHEMA_VIOLATION`; class `42` to `PERMISSION_DENIED` (`42501`) or `INVALID_REQUEST`,
+class `07` to `INVALID_REQUEST`, class `0A` to `UNSUPPORTED_OPERATION`, and connection errors to
+retryable `CONNECTION_FAILED`. Messages have the form `<operation> failed: <message> (SQLSTATE
+<state>)`.
 
 `REMOVE` of a column is unconditional; `REMOVE` with a selector works on child tables only. Values
 are converted to the column types (`BigDecimal` for `DECIMAL`/`NUMERIC`, `Instant` for timestamps,

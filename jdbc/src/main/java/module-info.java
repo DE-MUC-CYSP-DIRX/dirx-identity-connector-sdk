@@ -23,6 +23,8 @@ module solutions.dirx.identity.connector.sdk.jdbc {
 
     exports solutions.dirx.identity.connector.sdk.jdbc;
 
+    uses java.sql.Driver;
+
     provides solutions.dirx.identity.connector.sdk.api.Connector
             with solutions.dirx.identity.connector.sdk.jdbc.JdbcConnector;
 }

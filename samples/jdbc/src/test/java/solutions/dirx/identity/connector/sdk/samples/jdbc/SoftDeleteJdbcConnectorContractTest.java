@@ -29,6 +29,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.ServiceLoader;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -126,5 +127,13 @@ class SoftDeleteJdbcConnectorContractTest extends ConnectorContractTests {
         assertEquals(ErrorCode.NOT_FOUND, update.getErrorCode());
         ConnectorException again = assertThrows(ConnectorException.class, () -> kit().delete("Employee", id));
         assertEquals(ErrorCode.NOT_FOUND, again.getErrorCode());
+    }
+
+    @Test
+    void onlyTheSubclassIsRegistered() {
+        List<String> providers = ServiceLoader.load(Connector.class, SoftDeleteJdbcConnector.class.getClassLoader())
+                .stream().map(p -> p.type().getName()).toList();
+        assertTrue(providers.contains(SoftDeleteJdbcConnector.class.getName()), providers.toString());
+        assertFalse(providers.contains(JdbcConnector.class.getName()), providers.toString());
     }
 }

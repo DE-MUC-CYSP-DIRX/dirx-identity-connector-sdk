@@ -268,6 +268,30 @@ class JdbcHelpersTest {
     }
 
     @Test
+    void jdbcConnectorIsNotRegisteredOnTheClassPath() {
+        List<String> providers = java.util.ServiceLoader.load(solutions.dirx.identity.connector.sdk.api.Connector.class,
+                        JdbcConnector.class.getClassLoader()).stream()
+                .map(p -> p.type().getName())
+                .toList();
+        assertFalse(providers.contains(JdbcConnector.class.getName()), providers.toString());
+    }
+
+    @Test
+    void registrationResourceRegistersTheGenericConnector() throws Exception {
+        java.nio.file.Path registration = java.nio.file.Path.of("src", "registration").toAbsolutePath();
+        assertTrue(java.nio.file.Files.isDirectory(registration), registration.toString());
+        try (java.net.URLClassLoader loader = new java.net.URLClassLoader(
+                new java.net.URL[] {registration.toUri().toURL()}, JdbcHelpersTest.class.getClassLoader())) {
+            List<String> providers = java.util.ServiceLoader.load(
+                            solutions.dirx.identity.connector.sdk.api.Connector.class, loader).stream()
+                    .map(p -> p.type().getName())
+                    .toList();
+            assertTrue(providers.contains("solutions.dirx.identity.connector.sdk.jdbc.JdbcConnector"),
+                    providers.toString());
+        }
+    }
+
+    @Test
     void replacingTheKeyRenames() throws ConnectorException {
         connector.create(new CreateRequest("Group", Identifier.of("g1"), List.of(Attribute.of("description", "d"))));
         UpdateResult result = connector.update(new UpdateRequest("Group", Identifier.of("g1"),
