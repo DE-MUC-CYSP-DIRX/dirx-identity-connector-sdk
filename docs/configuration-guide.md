@@ -363,6 +363,15 @@ To use simpler names in workflows, define aliases with the multi-valued property
 `flat.attributeAliases`, for example `workMail=emails@work` and
 `department=urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department`.
 
+Group membership can be mapped at the group or at the user:
+
+* **At the group**: map `members.value` of the `Group` object type to the user identifiers.
+* **At the user** (the DirX Identity default, attribute `memberOf`): set
+  `flat.memberships=memberOf=Group/members.value`. DirX Identity then sends no `memberOf` to the
+  user but adds or removes the user in `members` of each group listed in `memberOf`, after the
+  user has been created or updated. To read `memberOf`, and for REPLACE of `memberOf`, also set
+  `flat.attributeAliases=memberOf=groups.value`.
+
 For JDBC, the attribute names are the column names, or the names mapped in 6.2.
 
 ## 8. Troubleshooting

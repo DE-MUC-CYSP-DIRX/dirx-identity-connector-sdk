@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `flat`: `FlatMembership` and property `flat.memberships` (for example
+  `memberOf=Group/members.value`) for membership kept at the member: the host turns the values
+  of the member attribute into ADD or DELETE of the member on each group. New public API in
+  `flat`, hence version 2.2.0; the connector API is unchanged.
 - `api`: capability `ActionOp` (`ActionRequest`, `ActionResult`) for named target actions such as
   stored procedures; DirX Identity maps SPML `extendedRequest` to it. New API, hence version
   2.1.0. A class that implements it cannot be loaded by hosts with API 2.0.

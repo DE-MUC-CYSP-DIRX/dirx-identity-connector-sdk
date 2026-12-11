@@ -381,6 +381,15 @@ read first. The read and the update are not one transaction.
 |---|---|
 | `flat.attributeAliases` | Simple names for flat names, for example `workMail=emails@work`; applied on write, read, in filters and requested attributes |
 | `flat.jsonAttributes` | Attributes whose flat values are JSON object strings when there is no schema |
+| `flat.memberships` | Member attributes kept at the member but stored at the group, `memberAttribute=GroupObjectType/groupFlatName`, for example `memberOf=Group/members.value`; see `FlatMembership` |
+
+`FlatMembership` serves hosts whose mappings keep the membership at the member, as DirX Identity
+does by default with `memberOf`. The host removes the member attribute from the request of the
+member (`isMembership`) and, after creating or updating the member, sends the updates of
+`forCreate` or `forUpdate`: one per group, with ADD or DELETE of the member's identifier on the
+group attribute. REPLACE and DELETE without values need the current values
+(`requiredAttributes`); read them through an alias such as `memberOf=groups.value`. The schema
+of the connector is not changed: the SCIM `groups` attribute stays read-only.
 
 ## 9. Testing
 

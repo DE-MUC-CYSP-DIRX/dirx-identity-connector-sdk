@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.CreateRequest;
 import solutions.dirx.identity.connector.sdk.api.SearchRequest;
+import solutions.dirx.identity.connector.sdk.api.UpdateRequest;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
@@ -149,5 +150,52 @@ class FlatScimRoundTripTest {
         assertEquals(List.of(Attribute.of(ENTERPRISE + ":employeeNumber", "007")),
                 roundTrip("User", ENTERPRISE + ":employeeNumber{s}", "007", List.of(ENTERPRISE + ":employeeNumber"),
                         Attribute.of(ENTERPRISE + ":employeeNumber{s}", "007")));
+    }
+
+    /** Host flow of {@link FlatMembership}: {@code memberOf} at the user becomes updates of the groups. */
+    @Test
+    void membershipAtTheUser() throws ConnectorException {
+        var config = MapConnectorConfiguration.builder()
+                .property(FlatMembership.MEMBERSHIPS, "memberOf=Group/members.value")
+                .property(FlatProjection.ATTRIBUTE_ALIASES, "memberOf=groups.value").build();
+        FlatMembership memberships = FlatMembership.create(config);
+        FlatProjection aliased = FlatProjection.create(kit.schema(), config);
+        String g1 = server.addGroup("member-g1");
+        String g2 = server.addGroup("member-g2");
+        String g3 = server.addGroup("member-g3");
+        List<Attribute> created = List.of(Attribute.of("userName", "member-user"), Attribute.of("memberOf", g1, g2));
+
+        Identifier id = kit.create(new CreateRequest("User", Identifier.of("member-user"), aliased.toStructured("User",
+                created.stream().filter(a -> !memberships.isMembership(a.name())).toList()))).identifier();
+        groupUpdates(aliased, memberships.forCreate(id, created));
+        assertEquals(Set.of(g1, g2), memberOf(aliased));
+
+        groupUpdates(aliased, memberships.forUpdate(id, List.of(FlatModification.add("memberOf", g3),
+                FlatModification.delete("memberOf", g1)), List.of()));
+        assertEquals(List.of(), server.memberIds(g1));
+        assertEquals(Set.of(g2, g3), memberOf(aliased));
+
+        List<FlatModification> replace = List.of(FlatModification.replace("memberOf", g1, g3));
+        assertEquals(Set.of("memberOf"), memberships.requiredAttributes(replace));
+        groupUpdates(aliased, memberships.forUpdate(id, replace,
+                List.of(Attribute.of("memberOf", memberOf(aliased).toArray()))));
+        assertEquals(Set.of(g1, g3), memberOf(aliased));
+        assertEquals(List.of(), server.memberIds(g2));
+    }
+
+    private static void groupUpdates(FlatProjection p, List<FlatMembership.GroupUpdate> updates)
+            throws ConnectorException {
+        for (FlatMembership.GroupUpdate u : updates) {
+            kit.update(new UpdateRequest(u.objectType(), u.group(),
+                    p.toStructuredModifications(u.objectType(), u.modifications(), null)));
+        }
+    }
+
+    private static Set<Object> memberOf(FlatProjection p) throws ConnectorException {
+        List<ConnectorObject> found = kit.searchAll(SearchRequest.of("User",
+                        new SearchFilter.Equals("userName", "member-user"))
+                .withAttributesToGet(p.toStructuredAttributesToGet("User", List.of("memberOf"))));
+        return Set.copyOf(p.toFlat("User", found.get(0).attributes(), List.of("memberOf")).stream()
+                .flatMap(a -> a.values().stream()).toList());
     }
 }
