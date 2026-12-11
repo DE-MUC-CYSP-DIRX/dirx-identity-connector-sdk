@@ -79,6 +79,51 @@ class JdbcConnectorBaseTest {
     }
 
     @Test
+    void disconnectHookRunsOnlyForDiscardedConnections() throws Exception {
+        HookConnector connector = new HookConnector();
+        ConnectorContext context = ConnectorContext.of("hooks",
+                TestDatabase.configuration(TestDatabase.create()).build());
+        connector.close();
+        connector.init(context);
+        connector.init(context);
+        assertEquals(0, connector.disconnects);
+
+        connector.test();
+        assertEquals(1, connector.connects);
+        connector.init(context);
+        assertEquals(1, connector.disconnects);
+        connector.close();
+        assertEquals(1, connector.disconnects);
+
+        connector.test();
+        connector.close();
+        connector.close();
+        assertEquals(2, connector.connects);
+        assertEquals(2, connector.disconnects);
+    }
+
+    @Test
+    void failedConnectionSetupStillCallsDisconnectHook() throws Exception {
+        int[] disconnects = {0};
+        JdbcConnectorBase connector = new JdbcConnectorBase() {
+            @Override
+            protected void connected(Connection c) throws SQLException {
+                throw new SQLException("setup failed");
+            }
+
+            @Override
+            protected void disconnected() {
+                disconnects[0]++;
+            }
+        };
+        connector.init(ConnectorContext.of("hooks", TestDatabase.configuration(TestDatabase.create()).build()));
+        assertThrows(ConnectorException.class, connector::test);
+        assertEquals(1, disconnects[0]);
+        connector.close();
+        assertEquals(1, disconnects[0]);
+    }
+
+    @Test
     void driverMustAcceptTheUrl() throws ConnectorException {
         HookConnector connector = new HookConnector();
         connector.init(ConnectorContext.of("hooks", MapConnectorConfiguration.builder()

@@ -291,8 +291,8 @@ public abstract class JdbcConnectorBase implements Connector, TestOp {
             } catch (SQLException e) {
                 // ignore, the connection is discarded anyway
             }
+            disconnected();
         }
-        disconnected();
     }
 
     @Override
