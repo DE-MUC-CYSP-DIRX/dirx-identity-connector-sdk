@@ -33,7 +33,7 @@ All artifacts use the groupId `solutions.dirx.identity`.
 | `dirx-dxi-connector-sdk-test` | `ConnectorTestKit`, `ConnectorContractTests`, `InMemoryConnector` | api, JUnit 5 |
 | `dirx-dxi-connector-sdk-rest` | `RestClient` with OAuth2, API key and basic authentication, TLS, retries, JSON and paging helpers | api, Jackson |
 | `dirx-dxi-connector-sdk-scim` | Generic, extensible `ScimConnector` (SCIM 2.0); custom schemas and extensions through configuration | api, rest |
-| `dirx-dxi-connector-sdk-jdbc` | Generic, extensible `JdbcConnector`; complex and multi-valued attributes in columns and child tables | api |
+| `dirx-dxi-connector-sdk-jdbc` | Generic, extensible `JdbcConnector`; complex and multi-valued attributes in columns and child tables; `JdbcConnectorBase` and `SqlErrorMapper` as library for own JDBC connectors | api |
 | `dirx-dxi-connector-sdk-flat` | `FlatProjection` between the structured model and flat names, for hosts and flat-storage connectors | api, Jackson |
 | `dirx-dxi-connector-sdk-bom` | Aligns the versions of all modules | – |
 

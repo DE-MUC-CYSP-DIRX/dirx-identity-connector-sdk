@@ -21,6 +21,9 @@ Build and test all samples from the `sdk` directory:
 Each connector is registered for `java.util.ServiceLoader` in
 `src/main/resources/META-INF/services/solutions.dirx.identity.connector.sdk.api.Connector` and is
 annotated with `@ConnectorInfo`; this is all that is needed for DirX Identity to discover it.
+The `jdbc` module registers no connector itself, so a bundle built from the `jdbc` sample (its jar
+and runtime dependencies) registers only `SoftDeleteJdbcConnector`, not the generic `jdbc`
+connector as well.
 
 The samples are not published as Maven artifacts.
 

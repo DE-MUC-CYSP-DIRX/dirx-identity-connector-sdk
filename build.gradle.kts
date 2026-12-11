@@ -254,9 +254,24 @@ configure(javaModules) {
 // Deployable bundles of the generic connectors, so that they can be used without own code
 // (see docs/configuration-guide.md): build/connector/<name>-<version>-connector.zip with a
 // directory <name>/ that contains the connector jar and its runtime dependencies. The SDK API
-// is provided by DirX Identity and is not bundled.
+// is provided by DirX Identity and is not bundled. The jdbc module is also a library for other
+// connectors and registers no connector itself; its bundle adds a registration jar (not published)
+// with the service registration of the generic connector.
 mapOf("scim" to "dirx-dxi-connector-sdk-scim", "jdbc" to "dirx-dxi-connector-sdk-jdbc").forEach { (name, module) ->
     project(":$module") {
+        val registrationJar = if (name == "jdbc") {
+            tasks.register<Jar>("registrationJar") {
+                group = "distribution"
+                description = "Assembles the jar that registers the generic '$name' connector in its bundle."
+                archiveFileName.set("$module-registration-${project.version}.jar")
+                destinationDirectory.set(layout.buildDirectory.dir("registration"))
+                from(file("src/registration"))
+                // not a module: the library jar already carries the module name
+                doFirst { manifest.attributes.remove("Automatic-Module-Name") }
+            }
+        } else {
+            null
+        }
         val connectorBundle = tasks.register<Zip>("connectorBundle") {
             group = "distribution"
             description = "Assembles the deployable bundle of the generic '$name' connector."
@@ -265,6 +280,9 @@ mapOf("scim" to "dirx-dxi-connector-sdk-scim", "jdbc" to "dirx-dxi-connector-sdk
             into(name) {
                 from(rootProject.files("LICENSE", "NOTICE"))
                 from(tasks.named("jar"))
+                if (registrationJar != null) {
+                    from(registrationJar)
+                }
                 from(configurations.named("runtimeClasspath").map { cfg ->
                     cfg.filter { !it.name.startsWith("dirx-dxi-connector-sdk-api-") }
                 })

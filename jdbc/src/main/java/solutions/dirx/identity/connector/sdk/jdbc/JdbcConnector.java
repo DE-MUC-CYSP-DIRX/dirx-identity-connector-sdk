@@ -20,11 +20,9 @@
 package solutions.dirx.identity.connector.sdk.jdbc;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -32,10 +30,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Properties;
 import java.util.TreeMap;
 import org.jspecify.annotations.Nullable;
-import solutions.dirx.identity.connector.sdk.api.Connector;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import solutions.dirx.identity.connector.sdk.api.CreateOp;
 import solutions.dirx.identity.connector.sdk.api.CreateRequest;
@@ -48,12 +44,9 @@ import solutions.dirx.identity.connector.sdk.api.SchemaOp;
 import solutions.dirx.identity.connector.sdk.api.SearchOp;
 import solutions.dirx.identity.connector.sdk.api.SearchRequest;
 import solutions.dirx.identity.connector.sdk.api.SearchResult;
-import solutions.dirx.identity.connector.sdk.api.TestOp;
 import solutions.dirx.identity.connector.sdk.api.UpdateOp;
 import solutions.dirx.identity.connector.sdk.api.UpdateRequest;
 import solutions.dirx.identity.connector.sdk.api.UpdateResult;
-import solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings;
-import solutions.dirx.identity.connector.sdk.api.config.ConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorContext;
 import solutions.dirx.identity.connector.sdk.api.model.Attribute;
 import solutions.dirx.identity.connector.sdk.api.model.AttributePath;
@@ -119,18 +112,19 @@ import solutions.dirx.identity.connector.sdk.api.spi.ConnectorInfo;
  * <tr><td>{@value #PROP_CHILD_TABLES}</td><td>(none)</td>
  *     <td>multi-valued {@code objectType.attribute=table:foreignKey[:scalar]} mappings, see above</td></tr>
  * <tr><td>{@value #PROP_DRIVER}</td><td>(none)</td>
- *     <td>JDBC driver class to load, only needed for drivers that do not register themselves</td></tr>
+ *     <td>JDBC driver class to instantiate, only needed for drivers that are not registered as service</td></tr>
  * <tr><td>{@value #PROP_QUERY_TIMEOUT}</td><td>0</td><td>statement timeout in seconds, 0 for none</td></tr>
  * <tr><td>{@value #PROP_TEST_QUERY}</td><td>(none)</td>
  *     <td>SQL query run by the test operation; without it, {@link Connection#isValid} is used</td></tr>
  * <tr><td>{@value #PROP_PAGING}</td><td>{@code offset-fetch}</td>
  *     <td>{@code offset-fetch} for SQL:2008 paging or {@code limit-offset} (MySQL, MariaDB, SQLite)</td></tr>
  * </table>
- * Further properties starting with {@value #PROP_DRIVER_PROPERTY_PREFIX} are passed to the driver.
+ * Further properties starting with {@value #PROP_DRIVER_PROPERTY_PREFIX} are passed to the driver. The
+ * connection handling and the error mapping come from {@link JdbcConnectorBase}.
  */
 @ConnectorInfo(name = "jdbc", displayName = "Database (JDBC)",
         description = "Generic table-based connector for relational databases")
-public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, SearchOp, UpdateOp, DeleteOp {
+public class JdbcConnector extends JdbcConnectorBase implements SchemaOp, CreateOp, SearchOp, UpdateOp, DeleteOp {
 
     /** Property: object type to table mappings. */
     public static final String PROP_TABLES = "jdbc.tables";
@@ -140,28 +134,17 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
     public static final String PROP_ATTRIBUTE_COLUMNS = "jdbc.attributeColumns";
     /** Property: multi-valued attribute to child table mappings. */
     public static final String PROP_CHILD_TABLES = "jdbc.childTables";
-    /** Property: driver class name. */
-    public static final String PROP_DRIVER = "jdbc.driver";
-    /** Property: statement timeout in seconds. */
-    public static final String PROP_QUERY_TIMEOUT = "jdbc.queryTimeout";
-    /** Property: SQL query of the test operation. */
-    public static final String PROP_TEST_QUERY = "jdbc.testQuery";
     /** Property: paging syntax. */
     public static final String PROP_PAGING = "jdbc.paging";
-    /** Prefix of properties passed to the JDBC driver. */
-    public static final String PROP_DRIVER_PROPERTY_PREFIX = "jdbc.property.";
 
     private static final int BATCH_SIZE = 500;
 
-    private @Nullable ConnectorConfiguration configuration;
-    private @Nullable Connection connection;
     private final Map<String, String> tableNames = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private final Map<String, String> keyColumns = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private final Map<String, Map<String, String>> attributeColumns = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private final Map<String, Map<String, ChildSpec>> childSpecs = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private final Map<String, JdbcTable> tables = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private final Map<String, List<JdbcChildTable>> children = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-    private int queryTimeout;
     private boolean limitOffset;
 
     private record ChildSpec(String attribute, String table, String foreignKey, boolean scalar) { }
@@ -182,90 +165,26 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
 
     @Override
     public void init(ConnectorContext context) throws ConnectorException {
-        configuration = context.configuration();
+        super.init(context);
         tableNames.putAll(mappings(PROP_TABLES));
         keyColumns.putAll(mappings(PROP_KEY_COLUMNS));
         if (tableNames.isEmpty()) {
             throw new ConnectorException(ErrorCode.CONFIGURATION, PROP_TABLES + " is required");
         }
         parseStructuredMappings();
-        try {
-            queryTimeout = configuration.getInt(PROP_QUERY_TIMEOUT, 0);
-        } catch (IllegalArgumentException e) {
-            throw new ConnectorException(ErrorCode.CONFIGURATION, e.getMessage(), e);
-        }
-        if (queryTimeout < 0) {
-            throw new ConnectorException(ErrorCode.CONFIGURATION, PROP_QUERY_TIMEOUT + " must be >= 0");
-        }
-        String paging = configuration.get(PROP_PAGING).orElse("offset-fetch");
+        String paging = configuration().get(PROP_PAGING).orElse("offset-fetch");
         switch (paging) {
             case "offset-fetch" -> limitOffset = false;
             case "limit-offset" -> limitOffset = true;
             default -> throw new ConnectorException(ErrorCode.CONFIGURATION, "unsupported " + PROP_PAGING + ": " + paging);
         }
-        String driver = configuration.get(PROP_DRIVER).orElse(null);
-        if (driver != null) {
-            try {
-                Class.forName(driver, true, getClass().getClassLoader());
-            } catch (ClassNotFoundException e) {
-                throw new ConnectorException(ErrorCode.CONFIGURATION, "JDBC driver " + driver + " not found", e);
-            }
-        }
     }
 
     @Override
     public void close() {
-        closeConnection();
+        super.close();
         tables.clear();
         children.clear();
-    }
-
-    /** {@return the configuration passed to {@link #init}} */
-    protected ConnectorConfiguration configuration() {
-        return configuration;
-    }
-
-    /**
-     * Opens a new database connection. The default implementation uses {@link DriverManager} with
-     * the connection URL, user, password and the driver properties of the configuration. Override it
-     * to use a {@code DataSource}.
-     *
-     * @return the connection
-     * @throws SQLException       if connecting fails
-     * @throws ConnectorException if the configuration is incomplete
-     */
-    protected Connection openConnection() throws SQLException, ConnectorException {
-        ConnectionSettings settings = configuration.connection();
-        String url = settings.urlValue().orElseThrow(
-                () -> new ConnectorException(ErrorCode.CONFIGURATION, "the JDBC URL is required"));
-        Properties props = new Properties();
-        for (String name : configuration.names()) {
-            if (name.startsWith(PROP_DRIVER_PROPERTY_PREFIX)) {
-                configuration.get(name).ifPresent(v -> props.setProperty(name.substring(PROP_DRIVER_PROPERTY_PREFIX.length()), v));
-            }
-        }
-        settings.userValue().ifPresent(u -> props.setProperty("user", u));
-        settings.passwordValue().ifPresent(p -> props.setProperty("password", p.reveal()));
-        return DriverManager.getConnection(url, props);
-    }
-
-    /**
-     * Returns the open connection, connecting if necessary.
-     *
-     * @return the connection
-     * @throws ConnectorException if connecting fails
-     */
-    protected Connection connection() throws ConnectorException {
-        try {
-            if (connection == null || connection.isClosed()) {
-                connection = openConnection();
-                connection.setAutoCommit(true);
-            }
-            return connection;
-        } catch (SQLException e) {
-            closeConnection();
-            throw SqlErrorMapper.map("connect", e);
-        }
     }
 
     /**
@@ -301,26 +220,17 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
         return table;
     }
 
+    /**
+     * Tests the connection as described in {@link JdbcConnectorBase#test()} and reads the metadata of
+     * all mapped tables.
+     *
+     * @throws ConnectorException if the test fails
+     */
     @Override
     public void test() throws ConnectorException {
-        String query = configuration.get(PROP_TEST_QUERY).orElse(null);
-        try {
-            if (query == null) {
-                if (!connection().isValid(Math.max(queryTimeout, 10))) {
-                    closeConnection();
-                    throw new ConnectorException(ErrorCode.CONNECTION_FAILED, "the database connection is not valid");
-                }
-            } else {
-                try (Statement st = connection().createStatement()) {
-                    st.setQueryTimeout(queryTimeout);
-                    st.execute(query);
-                }
-            }
-            for (String objectType : tableNames.keySet()) {
-                table(objectType);
-            }
-        } catch (SQLException e) {
-            throw failure("test", e);
+        super.test();
+        for (String objectType : tableNames.keySet()) {
+            table(objectType);
         }
     }
 
@@ -746,43 +656,6 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
         } catch (SQLException e) {
             throw failure(context, e);
         }
-    }
-
-    /**
-     * Prepares a statement and binds its parameters.
-     *
-     * @param sql    the SQL
-     * @param params the parameters
-     * @return the statement
-     * @throws SQLException       if preparing fails
-     * @throws ConnectorException if connecting fails
-     */
-    protected PreparedStatement prepare(String sql, List<Object> params) throws SQLException, ConnectorException {
-        PreparedStatement ps = connection().prepareStatement(sql);
-        try {
-            ps.setQueryTimeout(queryTimeout);
-            for (int i = 0; i < params.size(); i++) {
-                ps.setObject(i + 1, params.get(i));
-            }
-            return ps;
-        } catch (SQLException e) {
-            ps.close();
-            throw e;
-        }
-    }
-
-    /**
-     * Maps an exception and closes the connection if it is broken.
-     *
-     * @param context a description of the operation
-     * @param e       the exception
-     * @return the connector exception
-     */
-    protected ConnectorException failure(String context, SQLException e) {
-        if (SqlErrorMapper.isConnectionFailure(e)) {
-            closeConnection();
-        }
-        return SqlErrorMapper.map(context, e);
     }
 
     private <T> @Nullable T inTransaction(String context, SqlWork<T> work) throws ConnectorException {
@@ -1225,20 +1098,9 @@ public class JdbcConnector implements Connector, TestOp, SchemaOp, CreateOp, Sea
                 new JdbcTable(objectType, raw.quotedName(), raw.keyColumn(), columns), spec.scalar());
     }
 
-    private void closeConnection() {
-        if (connection != null) {
-            try {
-                connection.close();
-            } catch (SQLException e) {
-                // ignore, the connection is discarded anyway
-            }
-            connection = null;
-        }
-    }
-
     private Map<String, String> mappings(String property) throws ConnectorException {
         Map<String, String> result = new LinkedHashMap<>();
-        for (String entry : configuration.getList(property)) {
+        for (String entry : configuration().getList(property)) {
             int eq = entry.indexOf('=');
             if (eq <= 0 || eq == entry.length() - 1) {
                 throw new ConnectorException(ErrorCode.CONFIGURATION,

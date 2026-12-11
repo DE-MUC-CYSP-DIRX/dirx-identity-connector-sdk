@@ -55,7 +55,9 @@ On Windows, use `.\gradlew.bat`. The bundles are created here:
 | JDBC | `jdbc/build/connector/jdbc-<version>-connector.zip` |
 
 The bundles do not contain the SDK API, because DirX Identity provides it. The JDBC bundle
-does not contain a JDBC driver; you add it in step 3.
+does not contain a JDBC driver; you add it in step 3. Besides the connector jar, the JDBC bundle
+contains `dirx-dxi-connector-sdk-jdbc-registration-<version>.jar`, which registers the connector
+`jdbc`; keep it in the bundle directory.
 
 ## 3. Install the bundle
 
@@ -340,7 +342,7 @@ rows first. Renaming an object (changing the key) with child rows requires forei
 | `jdbc.keyColumns` | primary key | multi-valued `objectType=column` |
 | `jdbc.attributeColumns` | – | multi-valued `objectType.attribute[.sub]=column` |
 | `jdbc.childTables` | – | multi-valued `objectType.attribute=table:foreignKey[:scalar]` |
-| `jdbc.driver` | – | driver class, only for drivers that do not register themselves |
+| `jdbc.driver` | – | driver class, only for drivers that are not registered as `java.sql.Driver` service |
 | `jdbc.queryTimeout` | `0` (none) | statement timeout in seconds |
 | `jdbc.testQuery` | – | SQL run by the test operation, for example `SELECT 1` |
 | `jdbc.paging` | `offset-fetch` | `offset-fetch` or `limit-offset` |
@@ -390,7 +392,7 @@ For JDBC, the attribute names are the column names, or the names mapped in 6.2.
 
 | Message or symptom | Cause and fix |
 |---|---|
-| Connector `scim`/`jdbc` not found | Check **Connector Bundle Path** and **SDK Connector Name**, and restart IdS-J after installing the bundle. |
+| Connector `scim`/`jdbc` not found | Check **Connector Bundle Path** and **SDK Connector Name**, and restart IdS-J after installing the bundle. For JDBC, the bundle directory must contain `dirx-dxi-connector-sdk-jdbc-registration-<version>.jar`. |
 | `the connection URL is missing` / `the JDBC URL is required` | Set the URL in the connection settings. |
 | `invalid connection URL (must be an http or https URI)` | Use the full SCIM base URL, including `https://`. |
 | `SSL is required by connection settings, but URL scheme is not https` | Use an `https` URL, or clear SSL. |
@@ -401,7 +403,8 @@ For JDBC, the attribute names are the column names, or the names mapped in 6.2.
 | A table or endpoint name such as `accounts,Group=groups` appears in errors | A multi-valued property contains several mappings in one value. Enter one mapping per value. |
 | `… expected objectType=path but got …`, `… entries must have the form objectType=name …` | A mapping lacks the `=` or one of its sides. |
 | `jdbc.tables is required` | Map at least one object type to a table. |
-| `No suitable driver` or `JDBC driver … not found` | Copy the driver jar into the bundle directory and restart IdS-J; check the URL prefix and `jdbc.driver`. |
+| `No suitable driver` or `cannot load the JDBC driver …` | Copy the driver jar into the bundle directory and restart IdS-J; check the URL prefix and `jdbc.driver`. |
+| JDBC: `connect failed: … (SQLSTATE 28…)` | The database rejected the user or password of the bind profile. Messages never contain the password; secret values appear as `***`. |
 | JDBC: `unsupported object type …` | The workflow uses an object type that is not in `jdbc.tables`. Check the mappings and the **Default Object Type**. |
 | SCIM: `404` for an unexpected path such as `/Account` | The object type has no endpoint mapping, so its name is used as the path. Add it to `scim.endpoints` or `scim.resourceTypes`. |
 | JDBC paging errors such as a syntax error near `OFFSET` | Set `jdbc.paging=limit-offset` (MySQL, MariaDB, SQLite). |
