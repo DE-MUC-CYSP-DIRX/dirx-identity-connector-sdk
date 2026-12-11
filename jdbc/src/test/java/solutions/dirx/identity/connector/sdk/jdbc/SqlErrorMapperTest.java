@@ -85,6 +85,16 @@ class SqlErrorMapperTest {
         assertEquals(ErrorCode.SCHEMA_VIOLATION, SqlErrorMapper.map("create",
                 new SQLException("foreign key violation", "23503")).getErrorCode());
         assertEquals(ErrorCode.SCHEMA_VIOLATION, SqlErrorMapper.map("create",
+                new SQLException("null value in column \"unique_id\" violates not-null constraint", "23502"))
+                .getErrorCode());
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, SqlErrorMapper.map("create",
+                new SQLIntegrityConstraintViolationException("duplicate name in foreign key", "23503"))
+                .getErrorCode());
+        assertEquals(ErrorCode.ALREADY_EXISTS, SqlErrorMapper.map("create",
+                new SQLIntegrityConstraintViolationException("duplicate key", "HY000")).getErrorCode());
+        assertEquals(ErrorCode.ALREADY_EXISTS, SqlErrorMapper.map("create",
+                new SQLException("constraint violation", "23000", 1062)).getErrorCode());
+        assertEquals(ErrorCode.SCHEMA_VIOLATION, SqlErrorMapper.map("create",
                 new SQLIntegrityConstraintViolationException("check constraint")).getErrorCode());
     }
 

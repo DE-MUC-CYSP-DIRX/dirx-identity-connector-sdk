@@ -51,7 +51,8 @@ import solutions.dirx.identity.connector.sdk.api.RetryableConnectorException;
  *       18456, Oracle error 1017 with {@code ORA-01017}) &rarr; {@link ErrorCode#INVALID_CREDENTIALS}</li>
  *   <li>unique constraint violations (SQLSTATE {@code 23505}; or, within class {@code 23} or for a
  *       {@link SQLIntegrityConstraintViolationException}, vendor codes of MySQL/MariaDB, Oracle, SQL Server and
- *       Db2 or a message mentioning "unique" or "duplicate") &rarr; {@link ErrorCode#ALREADY_EXISTS}</li>
+ *       Db2; or, for a generic or missing SQLSTATE, a message mentioning "unique" or "duplicate")
+ *       &rarr; {@link ErrorCode#ALREADY_EXISTS}</li>
  *   <li>other integrity constraint violations (class {@code 23}) and data exceptions (class {@code 22})
  *       &rarr; {@link ErrorCode#SCHEMA_VIOLATION}</li>
  *   <li>syntax or access rule violations (class {@code 42}) &rarr; {@link ErrorCode#PERMISSION_DENIED}
@@ -193,8 +194,12 @@ public final class SqlErrorMapper {
                 return true;
             }
         }
-        String message = String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT);
-        return message.contains("unique") || message.contains("duplicate");
+        if (state.isEmpty() || state.equals("23") || state.equals("23000")
+                || state.equals("HY000") || state.equals("S1000")) {
+            String message = String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT);
+            return message.contains("unique") || message.contains("duplicate");
+        }
+        return false;
     }
 
     /** The distinct non-empty secrets, longest first, so that a secret containing another is replaced whole. */
