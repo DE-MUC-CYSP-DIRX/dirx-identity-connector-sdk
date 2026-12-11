@@ -20,6 +20,8 @@ package solutions.dirx.identity.connector.sdk.rest;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
@@ -27,12 +29,15 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,6 +54,7 @@ import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.RetryableConnectorException;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectorConfiguration;
+import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
@@ -86,6 +92,16 @@ public final class RestClient implements AutoCloseable {
     public static final String PROP_LOG_MAX_BODY_BYTES = "rest.logMaxBodyBytes";
     /** Configuration property (multi-valued): further JSON fields and form parameters to redact in logs. */
     public static final String PROP_LOG_REDACT_FIELDS = "rest.logRedactFields";
+    /** Configuration property: absolute path of a file holding the token for {@code bearer}, read before every request. */
+    public static final String PROP_BEARER_TOKEN_FILE = "bearerTokenFile";
+    /** Configuration property: host name of the HTTP proxy; requests go directly to the target if not set. */
+    public static final String PROP_PROXY_HOST = "proxyHost";
+    /** Configuration property: port of the HTTP proxy, default 8080. */
+    public static final String PROP_PROXY_PORT = "proxyPort";
+    /** Configuration property: user for Basic authentication at the proxy. */
+    public static final String PROP_PROXY_USER = "proxyUser";
+    /** Secret configuration property: password for Basic authentication at the proxy. */
+    public static final String PROP_PROXY_PASSWORD = "proxyPassword";
 
     private static final Set<String> IDEMPOTENT = Set.of("GET", "HEAD", "PUT", "DELETE", "OPTIONS");
     private static final Set<Integer> RETRY_STATUS = Set.of(429, 502, 503, 504);
@@ -94,6 +110,7 @@ public final class RestClient implements AutoCloseable {
     private final HttpClient httpClient;
     private final boolean ownsHttpClient;
     private final HttpAuthentication authentication;
+    private final HttpAuthentication proxyAuthentication;
     private final HttpErrorMapper errorMapper;
     private final Duration requestTimeout;
     private final Map<String, String> defaultHeaders;
@@ -107,6 +124,7 @@ public final class RestClient implements AutoCloseable {
         this.httpClient = httpClient;
         this.ownsHttpClient = ownsHttpClient;
         this.authentication = authentication;
+        this.proxyAuthentication = b.proxyAuthentication;
         this.errorMapper = b.errorMapper;
         this.requestTimeout = b.requestTimeout;
         this.defaultHeaders = Map.copyOf(b.defaultHeaders);
@@ -145,9 +163,11 @@ public final class RestClient implements AutoCloseable {
      *
      * <p>The base URI is {@link ConnectionSettings#url()}. User and password of the connection
      * are used as Basic credentials, or as client id and secret for OAuth2. The secret
-     * properties {@code bearerToken} and {@code apiKey} hold the token and key. TLS stores are
-     * taken from the connection settings. See the {@code PROP_*} constants for further
-     * properties.
+     * properties {@code bearerToken} and {@code apiKey} hold the token and key; with
+     * {@code bearerTokenFile}, the bearer token is read from a file instead. TLS stores are
+     * taken from the connection settings. {@code proxyHost}, {@code proxyPort}, {@code proxyUser}
+     * and the secret {@code proxyPassword} configure an HTTP proxy. See the {@code PROP_*}
+     * constants for further properties.
      *
      * @param config the configuration
      * @return the builder
@@ -175,6 +195,7 @@ public final class RestClient implements AutoCloseable {
             throw new ConnectorException(ErrorCode.CONFIGURATION, e.getMessage(), e);
         }
         TlsSupport.sslContext(conn).ifPresent(b::sslContext);
+        configureProxy(config, b);
 
         String type = config.get(PROP_AUTH_TYPE)
                 .orElse(conn.userValue().isPresent() ? "basic" : "none")
@@ -184,8 +205,13 @@ public final class RestClient implements AutoCloseable {
             case "basic" -> b.authentication(HttpAuthentication.basic(
                     conn.userValue().orElseThrow(() -> missing("connection user")),
                     conn.passwordValue().orElseThrow(() -> missing("connection password"))));
-            case "bearer" -> b.authentication(HttpAuthentication.bearer(
-                    config.getSecret("bearerToken").orElseThrow(() -> missing("bearerToken"))));
+            case "bearer" -> {
+                Optional<String> tokenFile = nonBlank(config, PROP_BEARER_TOKEN_FILE);
+                b.authentication(tokenFile.isPresent()
+                        ? HttpAuthentication.bearerTokenFile(absolutePath(tokenFile.get(), PROP_BEARER_TOKEN_FILE))
+                        : HttpAuthentication.bearer(config.getSecret("bearerToken")
+                                .orElseThrow(() -> missing("bearerToken or " + PROP_BEARER_TOKEN_FILE))));
+            }
             case "apikey" -> b.authentication(HttpAuthentication.apiKey(
                     config.get(PROP_API_KEY_HEADER).orElse("X-API-Key"),
                     config.getSecret("apiKey").orElseThrow(() -> missing("apiKey"))));
@@ -209,6 +235,53 @@ public final class RestClient implements AutoCloseable {
                     "unknown " + PROP_AUTH_TYPE + " '" + type + "'; expected none, basic, bearer, apikey or oauth2");
         }
         return b;
+    }
+
+    private static void configureProxy(ConnectorConfiguration config, Builder b) throws ConnectorException {
+        Optional<String> host = nonBlank(config, PROP_PROXY_HOST);
+        Optional<String> user = nonBlank(config, PROP_PROXY_USER);
+        if (host.isEmpty()) {
+            if (user.isPresent()) {
+                throw missing(PROP_PROXY_HOST + " for the " + PROP_PROXY_USER);
+            }
+            return;
+        }
+        try {
+            b.proxy(host.get(), config.getInt(PROP_PROXY_PORT, 8080));
+        } catch (IllegalArgumentException e) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, e.getMessage(), e);
+        }
+        if (user.isPresent()) {
+            b.proxyCredentials(user.get(),
+                    config.getSecret(PROP_PROXY_PASSWORD).orElseThrow(() -> missing(PROP_PROXY_PASSWORD)));
+        }
+    }
+
+    private static Optional<String> nonBlank(ConnectorConfiguration config, String name) {
+        return config.get(name).map(String::trim).filter(s -> !s.isEmpty());
+    }
+
+    private static Path absolutePath(String raw, String label) throws ConnectorException {
+        Path path;
+        try {
+            path = Path.of(raw);
+        } catch (InvalidPathException e) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, "invalid " + label + ": " + raw, e);
+        }
+        if (!path.isAbsolute()) {
+            throw new ConnectorException(ErrorCode.CONFIGURATION, label + " must be an absolute path: " + raw);
+        }
+        return path;
+    }
+
+    static HttpAuthentication proxyBasic(String user, SecretValue password) {
+        Objects.requireNonNull(user, "user");
+        Objects.requireNonNull(password, "password");
+        return request -> {
+            String token = Base64.getEncoder()
+                    .encodeToString((user + ":" + password.reveal()).getBytes(StandardCharsets.UTF_8));
+            request.setHeader("Proxy-Authorization", "Basic " + token);
+        };
     }
 
     private static URI parseHttpUri(String raw, String label) throws ConnectorException {
@@ -428,6 +501,7 @@ public final class RestClient implements AutoCloseable {
         hb.method(request.method(), body.map(HttpRequest.BodyPublishers::ofByteArray)
                 .orElse(HttpRequest.BodyPublishers.noBody()));
         Set<String> authHeaders = Set.of();
+        proxyAuthentication.apply(hb);
         if (log.isTrace()) {
             AuthenticationHeaderTracker tracker = new AuthenticationHeaderTracker(hb);
             authentication.apply(tracker);
@@ -520,6 +594,8 @@ public final class RestClient implements AutoCloseable {
         private Duration connectTimeout = Duration.ofSeconds(30);
         private Duration requestTimeout = Duration.ofSeconds(60);
         private @Nullable SSLContext sslContext;
+        private @Nullable InetSocketAddress proxy;
+        private HttpAuthentication proxyAuthentication = HttpAuthentication.none();
         private final Map<String, String> defaultHeaders = new LinkedHashMap<>();
         private int maxRetries = 2;
         private Duration retryBackoff = Duration.ofSeconds(1);
@@ -617,6 +693,44 @@ public final class RestClient implements AutoCloseable {
          */
         public Builder sslContext(SSLContext value) {
             this.sslContext = value;
+            return this;
+        }
+
+        /**
+         * Sends all requests, including OAuth2 token requests, through an HTTP proxy. HTTPS
+         * requests are tunneled with {@code CONNECT}. Ignored if an external
+         * {@link #httpClient(HttpClient) HTTP client} is used. Without a proxy, the client
+         * follows the JVM proxy settings ({@code https.proxyHost}, ...).
+         *
+         * @param host the proxy host
+         * @param port the proxy port
+         * @return this builder
+         * @throws IllegalArgumentException if the host is blank or the port is out of range
+         */
+        public Builder proxy(String host, int port) {
+            Objects.requireNonNull(host, "host");
+            if (host.isBlank()) {
+                throw new IllegalArgumentException("proxy host must not be blank");
+            }
+            if (port < 1 || port > 65535) {
+                throw new IllegalArgumentException("proxy port must be between 1 and 65535: " + port);
+            }
+            this.proxy = InetSocketAddress.createUnresolved(host.strip(), port);
+            return this;
+        }
+
+        /**
+         * Authenticates at the proxy with HTTP Basic. The {@code Proxy-Authorization} header is
+         * sent with every request and never forwarded to the target. For HTTPS targets, the JVM
+         * disables Basic authentication of proxy tunnels unless the system property
+         * {@code jdk.http.auth.tunneling.disabledSchemes} is set, e.g. to an empty value.
+         *
+         * @param user     the proxy user
+         * @param password the proxy password
+         * @return this builder
+         */
+        public Builder proxyCredentials(String user, SecretValue password) {
+            this.proxyAuthentication = proxyBasic(user, password);
             return this;
         }
 
@@ -742,11 +856,15 @@ public final class RestClient implements AutoCloseable {
                 if (sslContext != null) {
                     hb.sslContext(sslContext);
                 }
+                if (proxy != null) {
+                    hb.proxy(ProxySelector.of(proxy));
+                }
                 client = hb.build();
             }
             HttpAuthentication auth = authentication;
             if (oauth2 != null) {
-                auth = oauth2.httpClient(client).timeout(requestTimeout).build();
+                auth = oauth2.httpClient(client).timeout(requestTimeout)
+                        .proxyAuthentication(proxyAuthentication).build();
             }
             return new RestClient(this, client, ownsClient, auth);
         }

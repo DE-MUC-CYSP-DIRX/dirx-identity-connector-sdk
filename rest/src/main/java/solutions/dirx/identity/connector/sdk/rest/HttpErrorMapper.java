@@ -41,7 +41,7 @@ public interface HttpErrorMapper {
      * <caption>HTTP status to error code</caption>
      * <tr><th>Status</th><th>Error code</th></tr>
      * <tr><td>400, 422</td><td>INVALID_REQUEST</td></tr>
-     * <tr><td>401</td><td>INVALID_CREDENTIALS</td></tr>
+     * <tr><td>401, 407</td><td>INVALID_CREDENTIALS</td></tr>
      * <tr><td>403</td><td>PERMISSION_DENIED</td></tr>
      * <tr><td>404, 410</td><td>NOT_FOUND</td></tr>
      * <tr><td>405, 501</td><td>UNSUPPORTED_OPERATION</td></tr>
@@ -56,7 +56,7 @@ public interface HttpErrorMapper {
         String message = message(method, uri, response);
         return switch (status) {
             case 400, 422 -> new ConnectorException(ErrorCode.INVALID_REQUEST, message);
-            case 401 -> new ConnectorException(ErrorCode.INVALID_CREDENTIALS, message);
+            case 401, 407 -> new ConnectorException(ErrorCode.INVALID_CREDENTIALS, message);
             case 403 -> new ConnectorException(ErrorCode.PERMISSION_DENIED, message);
             case 404, 410 -> new ConnectorException(ErrorCode.NOT_FOUND, message);
             case 405, 501 -> new ConnectorException(ErrorCode.UNSUPPORTED_OPERATION, message);

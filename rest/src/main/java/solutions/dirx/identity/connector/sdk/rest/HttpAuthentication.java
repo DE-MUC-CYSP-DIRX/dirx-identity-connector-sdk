@@ -20,9 +20,11 @@ package solutions.dirx.identity.connector.sdk.rest;
 
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.Base64;
 import java.util.Objects;
 import solutions.dirx.identity.connector.sdk.api.ConnectorException;
+import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
 
 /**
@@ -86,6 +88,20 @@ public interface HttpAuthentication {
     static HttpAuthentication bearer(SecretValue token) {
         Objects.requireNonNull(token, "token");
         return request -> request.setHeader("Authorization", "Bearer " + token.reveal());
+    }
+
+    /**
+     * Returns bearer token authentication that reads the token from a file before every
+     * request, so that a token renewed by another process is picked up. Surrounding white space
+     * is ignored. After {@code 401 Unauthorized}, the request is repeated once if the file holds
+     * a different token by then.
+     *
+     * @param file the token file
+     * @return the authentication; {@link #apply} fails with {@link ErrorCode#CONFIGURATION} if
+     *         the file cannot be read or does not contain a valid RFC 6750 token
+     */
+    static HttpAuthentication bearerTokenFile(Path file) {
+        return new BearerTokenFile(file);
     }
 
     /**

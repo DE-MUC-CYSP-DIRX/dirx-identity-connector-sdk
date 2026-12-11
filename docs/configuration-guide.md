@@ -81,7 +81,7 @@ In the DirX Identity Manager, create a Java real-time workflow whose connector i
 | **SDK Connector Name** (`sdkConnectorName`) | `scim` | `jdbc` |
 | **Connector Bundle Path** (`sdkConnectorPath`) | `connectors/scim` | `connectors/jdbc` |
 | **Default Object Type** | `User` | an object type of `jdbc.tables`, for example `Account` |
-| **Secret Properties** (`sdkSecretProperties`) | `bearerToken` or `apiKey`, if you use them | usually empty |
+| **Secret Properties** (`sdkSecretProperties`) | `bearerToken`, `apiKey` or `proxyPassword`, if you use them | usually empty |
 | **Secret Attributes** | attributes besides `userPassword` whose values are secrets | the same |
 
 A relative **Connector Bundle Path** is resolved against the IdS-J working directory; you can
@@ -112,7 +112,7 @@ connector configuration. Sections 5 and 6 list them.
 * **Booleans** accept `true`, `yes`, `on`, `1` and `false`, `no`, `off`, `0`.
 * **Durations** are ISO-8601 durations such as `PT30S` or a number of milliseconds such as
   `30000`.
-* **Secrets:** custom properties that contain secrets (`bearerToken`, `apiKey`) must be listed
+* **Secrets:** custom properties that contain secrets (`bearerToken`, `apiKey`, `proxyPassword`) must be listed
   in **Secret Properties**, so that DirX Identity treats them as secrets and passes them to the
   connector as such. The connection password and the key and trust store passwords are always
   secrets.
@@ -141,7 +141,7 @@ the property. See [Troubleshooting](#8-troubleshooting).
    |---|---|
    | `basic` (default if a user is set) | connection user and password |
    | `oauth2` | `tokenUrl`; connection user = client id; connection password = client secret; optional `scope` and `clientCredentialsInBody=true` if the token endpoint expects the credentials in the request body |
-   | `bearer` | custom property `bearerToken`, listed in **Secret Properties** |
+   | `bearer` | custom property `bearerToken`, listed in **Secret Properties**; or `bearerTokenFile`, the absolute path of a file that contains the token. The connector reads the file before every request, so another process can renew the token. `bearerTokenFile` takes precedence over `bearerToken`. |
    | `apikey` | custom property `apiKey`, listed in **Secret Properties**; optional `apiKeyHeader` (default `X-API-Key`) |
    | `none` (default if no user is set) | nothing |
 
@@ -152,7 +152,14 @@ the property. See [Troubleshooting](#8-troubleshooting).
    service assigns. If the service expects the identifier of DirX Identity in an attribute, for
    example in `userName`, set `scim.createIdentifierAttribute=userName`.
 5. **Provider quirks.** Check the table in 5.2 and set the properties your service needs.
-6. **Test** as described in 4.4.
+6. **Proxy.** If the service can only be reached through an HTTP proxy, set `proxyHost` and
+   `proxyPort` (default `8080`). If the proxy requires authentication, also set `proxyUser`
+   and `proxyPassword` (listed in **Secret Properties**); the connector sends them with HTTP
+   Basic. For `https` URLs, Java disables Basic authentication at proxies by default: start
+   IdS-J with `-Djdk.http.auth.tunneling.disabledSchemes=` (empty value). Without `proxyHost`,
+   the connector uses the proxy settings of the JVM (`https.proxyHost`, `https.proxyPort`,
+   `http.nonProxyHosts`), if any.
+7. **Test** as described in 4.4.
 
 A minimal configuration for a standard SCIM service with OAuth 2.0:
 
@@ -212,8 +219,13 @@ symptom:
 | `scope` | – | OAuth 2.0 scope (`oauth2`) |
 | `clientCredentialsInBody` | `false` | send client id and secret in the token request body instead of a Basic header |
 | `bearerToken` | – | bearer token (`bearer`); secret |
+| `bearerTokenFile` | – | absolute path of a file with the bearer token (`bearer`), read before every request |
 | `apiKey` | – | API key (`apikey`); secret |
 | `apiKeyHeader` | `X-API-Key` | header that carries the API key |
+| `proxyHost` | – | HTTP proxy host; without it, the JVM proxy settings apply |
+| `proxyPort` | `8080` | HTTP proxy port |
+| `proxyUser` | – | user for Basic authentication at the proxy |
+| `proxyPassword` | – | password for Basic authentication at the proxy; secret |
 | `connectTimeout` | `PT30S` | connect timeout |
 | `requestTimeout` | `PT60S` | request timeout |
 | `maxRetries` | `2` | retries after `429`, `502`, `503`, `504` and connection errors |
@@ -383,6 +395,8 @@ For JDBC, the attribute names are the column names, or the names mapped in 6.2.
 | `invalid connection URL (must be an http or https URI)` | Use the full SCIM base URL, including `https://`. |
 | `SSL is required by connection settings, but URL scheme is not https` | Use an `https` URL, or clear SSL. |
 | `the configuration lacks the bearerToken` (or `apiKey`, `tokenUrl`, `connection user`) | Set the property that `authType` needs (5.1); list `bearerToken` and `apiKey` in **Secret Properties**. |
+| `cannot read the bearer token file …` / `the bearer token file … does not contain a valid token` | Check path and file permissions; the file must contain only the token. |
+| `… failed with HTTP 407` | The proxy requires authentication: set `proxyUser` and `proxyPassword`. For `https` URLs, also start IdS-J with `-Djdk.http.auth.tunneling.disabledSchemes=` (5.1). |
 | `unknown authType` | Use `none`, `basic`, `bearer`, `apikey` or `oauth2`. |
 | A table or endpoint name such as `accounts,Group=groups` appears in errors | A multi-valued property contains several mappings in one value. Enter one mapping per value. |
 | `… expected objectType=path but got …`, `… entries must have the form objectType=name …` | A mapping lacks the `=` or one of its sides. |

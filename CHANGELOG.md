@@ -8,6 +8,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `rest`: HTTP proxy support with properties `proxyHost`, `proxyPort` (default 8080),
+  `proxyUser` and secret `proxyPassword` (preemptive Basic proxy authentication, also for OAuth2
+  token requests), and `RestClient.Builder.proxy(...)`/`proxyCredentials(...)`. Bearer token
+  from a file with property `bearerTokenFile` and `HttpAuthentication.bearerTokenFile(Path)`;
+  the file is read before every request. HTTP `407` maps to `INVALID_CREDENTIALS`. Both close
+  gaps to the DirX Identity 9.0 SCIM connector. New public API in `rest`, hence version 2.3.0;
+  the connector API is unchanged.
 - `flat`: `FlatMembership` and property `flat.memberships` (for example
   `memberOf=Group/members.value`) for membership kept at the member: the host turns the values
   of the member attribute into ADD or DELETE of the member on each group. New public API in

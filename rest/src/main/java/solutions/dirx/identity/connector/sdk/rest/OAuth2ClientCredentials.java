@@ -58,6 +58,7 @@ public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCl
     private final boolean ownsHttpClient;
     private final Duration timeout;
     private final Clock clock;
+    private final HttpAuthentication proxyAuthentication;
 
     private @Nullable SecretValue accessToken;
     private Instant expiresAt = Instant.MIN;
@@ -76,6 +77,7 @@ public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCl
         this.httpClient = b.httpClient != null ? b.httpClient : HttpClient.newHttpClient();
         this.timeout = b.timeout;
         this.clock = b.clock;
+        this.proxyAuthentication = b.proxyAuthentication;
     }
 
     /**
@@ -148,6 +150,7 @@ public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCl
                 .map(e -> formEncode(e.getKey()) + "=" + formEncode(e.getValue()))
                 .collect(Collectors.joining("&"));
         req.POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        proxyAuthentication.apply(req);
 
         HttpResponse<String> response;
         try {
@@ -201,6 +204,7 @@ public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCl
         private @Nullable HttpClient httpClient;
         private Duration timeout = Duration.ofSeconds(30);
         private Clock clock = Clock.systemUTC();
+        private HttpAuthentication proxyAuthentication = HttpAuthentication.none();
 
         private Builder(URI tokenUri, String clientId, SecretValue clientSecret) {
             this.tokenUri = tokenUri;
@@ -267,6 +271,11 @@ public final class OAuth2ClientCredentials implements HttpAuthentication, AutoCl
          */
         public Builder timeout(Duration value) {
             this.timeout = Objects.requireNonNull(value, "timeout");
+            return this;
+        }
+
+        Builder proxyAuthentication(HttpAuthentication value) {
+            this.proxyAuthentication = Objects.requireNonNull(value, "proxyAuthentication");
             return this;
         }
 

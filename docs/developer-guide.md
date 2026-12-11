@@ -229,10 +229,13 @@ details, and never log `SecretValue.reveal()`.
 `RestClient.fromConfiguration(...)` builds a client for JSON APIs. It is based on
 `java.net.http` and Jackson, and provides the following:
 
-* Authentication through `authType`: basic (user/password from the connection), bearer, API
+* Authentication through `authType`: basic (user/password from the connection), bearer
+  (`bearerToken`, or `bearerTokenFile` read before every request), API
   key (`apiKeyHeader`) or OAuth 2.0 client credentials (`tokenUrl`, `scope`,
   `clientCredentialsInBody`).
 * TLS with the key store and trust store from the connection settings.
+* HTTP proxy (`proxyHost`, `proxyPort`, `proxyUser`, `proxyPassword`), also for OAuth 2.0
+  token requests; otherwise the JVM proxy settings apply.
 * Timeouts (`connectTimeout`, `requestTimeout`) and retries (`maxRetries`) for 429/503
   responses and connection errors.
 * `Json` helpers, `PageCookies` for offset and token paging, and `HttpErrorMapper`.
