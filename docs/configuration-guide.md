@@ -81,14 +81,16 @@ In the DirX Identity Manager, create a Java real-time workflow whose connector i
 | Setting | SCIM | JDBC |
 |---|---|---|
 | **SDK Connector Name** (`sdkConnectorName`) | `scim` | `jdbc` |
-| **Connector Bundle Path** (`sdkConnectorPath`) | `connectors/scim` | `connectors/jdbc` |
+| **Connector Bundle Path** (`sdkConnectorPath`) | `../connectors/scim` | `../connectors/jdbc` |
 | **Default Object Type** (`defaultObjectType`) | `User` | an object type of `jdbc.tables`, for example `Account` |
 | **Secret Properties** (`sdkSecretProperties`) | `bearerToken`, `apiKey` or `proxyPassword`, if you use them | usually empty |
 | **Secret Attributes** | attributes besides `userPassword` whose values are secrets | the same |
 
-A relative **Connector Bundle Path** is resolved against the IdS-J working directory; you can
-also enter an absolute path. Instead of the SDK Connector Name, you can set **SDK Connector
-Class** (`sdkConnectorClass`) to `solutions.dirx.identity.connector.sdk.scim.ScimConnector` or
+Set **Connector Bundle Path** either to a path relative to `<IdS-J install>/bin`, the IdS-J
+working directory, as in the table, or to the absolute path of `<IdS-J install>/connectors/scim`
+or `<IdS-J install>/connectors/jdbc`. Instead of the SDK Connector Name, you can set
+**SDK Connector Class** (`sdkConnectorClass`) to
+`solutions.dirx.identity.connector.sdk.scim.ScimConnector` or
 `solutions.dirx.identity.connector.sdk.jdbc.JdbcConnector`.
 
 **Object types.** Every request that the adapter passes to the connector names an object type

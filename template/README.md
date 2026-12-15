@@ -54,8 +54,9 @@ Recommended steps:
 
 1. Unzip the bundle on the DirX Identity server into `<IdS-J install>/connectors/`. This creates
    the directory `connectors/<name>/`.
-2. In the connector configuration, set **Connector Bundle Path** (`sdkConnectorPath`) to that
-   directory. Relative paths are resolved against the IdS-J working directory.
+2. In the connector configuration, set **Connector Bundle Path** (`sdkConnectorPath`) to
+   `../connectors/<name>` (a relative path starts at `<IdS-J install>/bin`) or to the absolute
+   path of `<IdS-J install>/connectors/<name>`.
 3. Set **SDK Connector Name** (`sdkConnectorName`) or **SDK Connector Class** (`sdkConnectorClass`).
 4. Restart IdS-J after you replace a bundle. Loaded bundles are cached until restart.
 

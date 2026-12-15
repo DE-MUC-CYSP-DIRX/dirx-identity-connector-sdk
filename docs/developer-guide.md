@@ -452,7 +452,7 @@ To deploy it:
    | Property | Value |
    |---|---|
    | SDK Connector Name | the `@ConnectorInfo` name (or set **SDK Connector Class** instead) |
-   | Connector Bundle Path | `connectors/<name>` (relative to the IdS-J working directory, or absolute) |
+   | Connector Bundle Path | `../connectors/<name>` (relative to `<IdS-J install>/bin`), or the absolute path of `<IdS-J install>/connectors/<name>` |
    | Default Object Type | the object type used when the workflow does not send one |
    | Secret Properties | comma-separated names of custom properties that contain secrets |
    | Secret Attributes | attributes besides `userPassword` whose values are secrets |
