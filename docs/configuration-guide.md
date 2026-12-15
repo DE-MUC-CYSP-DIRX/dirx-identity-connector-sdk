@@ -82,7 +82,7 @@ In the DirX Identity Manager, create a Java real-time workflow whose connector i
 |---|---|---|
 | **SDK Connector Name** (`sdkConnectorName`) | `scim` | `jdbc` |
 | **Connector Bundle Path** (`sdkConnectorPath`) | `connectors/scim` | `connectors/jdbc` |
-| **Default Object Type** | `User` | an object type of `jdbc.tables`, for example `Account` |
+| **Default Object Type** (`defaultObjectType`) | `User` | an object type of `jdbc.tables`, for example `Account` |
 | **Secret Properties** (`sdkSecretProperties`) | `bearerToken`, `apiKey` or `proxyPassword`, if you use them | usually empty |
 | **Secret Attributes** | attributes besides `userPassword` whose values are secrets | the same |
 
@@ -90,6 +90,27 @@ A relative **Connector Bundle Path** is resolved against the IdS-J working direc
 also enter an absolute path. Instead of the SDK Connector Name, you can set **SDK Connector
 Class** (`sdkConnectorClass`) to `solutions.dirx.identity.connector.sdk.scim.ScimConnector` or
 `solutions.dirx.identity.connector.sdk.jdbc.JdbcConnector`.
+
+**Object types.** Every request that the adapter passes to the connector names an object type
+of the connector, such as `User` and `Group` (SCIM) or a name in `jdbc.tables` (JDBC). The
+adapter takes it from the operational attribute `objecttype` of the request and uses the
+**Default Object Type** only if the request has none. The channel environment property
+`objecttype` (for example `SvcTSAccount`) is a DirX Identity setting and is not used for this.
+If a workflow has only one object type, setting the **Default Object Type** is enough. If it has
+several channels, such as accounts and groups, set the object type in each channel:
+
+* For searches, joins and member searches, add it to the operational attributes of the
+  channel's export:
+
+  ```xml
+  <spml:attr name="objecttype"><dsml:value>Group</dsml:value></spml:attr>
+  ```
+
+* For add, modify and delete requests, add a constant operational attribute mapping:
+
+  ```xml
+  <operationalAttrMapping mappingType="constant" name="objecttype"><value>Group</value></operationalAttrMapping>
+  ```
 
 ### 4.2 Connection settings
 
