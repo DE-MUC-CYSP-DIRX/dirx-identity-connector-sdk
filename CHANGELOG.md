@@ -11,7 +11,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - New modules `soap` and `spml`, hence version 2.5.0; the connector API and the other modules
   are unchanged. `soap`: `SoapClient` for SOAP 1.1 and 1.2 on top of `RestClient` (same
   authentication, TLS, proxy, timeouts and retries), JDK DOM only, with `SoapFaultException`
-  (`Client`/`Sender` faults are `INVALID_REQUEST`), WS-Security `UsernameToken`
+  (`Client`/`Sender` faults are `INVALID_REQUEST`), a configurable mapper of HTTP errors without
+  a fault (`SoapClient.Builder.errorMapper`) that sees redacted bodies, WS-Security `UsernameToken`
   (`soap.wsSecurity`), session cookies (`soap.maintainSession`), hardened XML parsing (no
   DOCTYPE, no external entities) and `TRACE` body logging (`soap.logBodies`) that masks
   passwords, also in DSML attributes. `spml`: `SpmlClient` for SPML 1.0 and SPML 2.0 (DSML

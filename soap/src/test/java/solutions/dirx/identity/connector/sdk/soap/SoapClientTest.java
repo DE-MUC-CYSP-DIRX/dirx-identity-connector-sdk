@@ -50,6 +50,7 @@ import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
+import solutions.dirx.identity.connector.sdk.rest.HttpErrorMapper;
 
 class SoapClientTest {
 
@@ -160,6 +161,44 @@ class SoapClientTest {
             ConnectorException html = assertThrows(ConnectorException.class, () -> client.call("a", payload("p")));
             assertEquals(ErrorCode.OTHER, html.getErrorCode());
             assertFalse(html instanceof SoapFaultException);
+        }
+    }
+
+    @Test
+    void customErrorMapperMapsAllHttpErrorsWithoutFault() throws Exception {
+        server.reply(400, "<html>user exists</html>");
+        server.reply(500, "<error><password>pw1</password></error>");
+        server.reply(401, "<x token=\"pw2\"/>");
+        List<Integer> mapped = new ArrayList<>();
+        List<String> bodies = new ArrayList<>();
+        HttpErrorMapper mapper = (method, uri, response) -> {
+            mapped.add(response.statusCode());
+            bodies.add(response.body());
+            return new ConnectorException(ErrorCode.ALREADY_EXISTS, "mapped " + response.statusCode());
+        };
+        try (SoapClient client = SoapClient.fromConfiguration(config(Map.of())).errorMapper(mapper).build()) {
+            for (int i = 0; i < 3; i++) {
+                assertEquals(ErrorCode.ALREADY_EXISTS,
+                        assertThrows(ConnectorException.class, () -> client.call("a", payload("p"))).getErrorCode());
+            }
+        }
+        assertEquals(List.of(400, 500, 401), mapped);
+        assertEquals(List.of("<html>user exists</html>", "<error><password>***</password></error>",
+                "<x token=\"***\"/>"), bodies);
+    }
+
+    @Test
+    void errorBodiesAreRedactedBeforeMapping() throws Exception {
+        server.reply(500, "<error><password>pw1</password></error>");
+        server.reply(400, "<html><input secret=\"pw2\"><p");
+        server.reply(403, "<denied token=\"pw3\"/>");
+        try (SoapClient client = client(Map.of())) {
+            for (String secret : List.of("pw1", "pw2", "pw3")) {
+                String message = assertThrows(ConnectorException.class, () -> client.call("a", payload("p")))
+                        .getMessage();
+                assertFalse(message.contains(secret), message);
+                assertTrue(message.contains("***"), message);
+            }
         }
     }
 

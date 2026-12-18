@@ -125,10 +125,11 @@ final class SoapWireLog {
     String redacted(Document doc) {
         Document copy = (Document) doc.cloneNode(true);
         Element root = copy.getDocumentElement();
-        if (root != null) {
-            mask(root);
+        if (root == null) {
+            return Xml.toString(copy);
         }
-        return Xml.toString(copy);
+        mask(root);
+        return Xml.toString(root);
     }
 
     private void mask(Element element) {

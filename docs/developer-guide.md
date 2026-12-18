@@ -393,7 +393,11 @@ Element response = soap.call("urn:example#getUser", request);
 * A `Fault` becomes a `SoapFaultException` (a `ConnectorException`) with fault code, subcode,
   reason and detail; `Client`/`Sender` faults are `INVALID_REQUEST`, others `OTHER`. HTTP errors
   without a fault are mapped like REST errors (for example 401 `INVALID_CREDENTIALS`, 503
-  retryable `CONNECTION_FAILED`).
+  retryable `CONNECTION_FAILED`), or by the mapper set with `SoapClient.Builder.errorMapper`.
+  The mapper sees the body with the XML elements and attributes masked that the body log masks
+  (see below). Free text, HTML form values and JSON in error bodies are not masked. With
+  `SoapClient.builder(RestClient)`, statuses that the REST client maps itself (such as 401 and
+  503) use that client's mapper and unmasked bodies.
 * Responses are parsed namespace-aware; DOCTYPE declarations and external entities are rejected
   (`OTHER`, "invalid XML response").
 * Cookies set by the service are sent back with later requests of the same client.

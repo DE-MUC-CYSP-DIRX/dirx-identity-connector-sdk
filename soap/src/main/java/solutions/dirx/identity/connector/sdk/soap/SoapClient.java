@@ -44,7 +44,8 @@ import solutions.dirx.identity.connector.sdk.rest.RestResponse;
  * A SOAP 1.1/1.2 client on top of {@link RestClient}, which provides authentication, TLS, proxy,
  * timeouts and retries. The client wraps a payload element into an envelope, posts it, and
  * returns the first element of the response body. SOAP faults become
- * {@link SoapFaultException}s, other HTTP errors are mapped like by the REST client.
+ * {@link SoapFaultException}s, other HTTP errors are mapped by an {@link HttpErrorMapper}
+ * (default like by the REST client) that sees the response body with sensitive values masked.
  *
  * <p>Configuration properties, in addition to those of {@link RestClient#fromConfiguration}:
  * <table>
@@ -61,7 +62,7 @@ import solutions.dirx.identity.connector.sdk.rest.RestResponse;
  *     {@code TRACE}</td></tr>
  * <tr><td>{@code soap.logMaxBodyBytes}</td><td>{@code 4096}</td><td>maximum logged body size</td></tr>
  * <tr><td>{@code soap.logRedactElements}</td><td>none</td><td>additional element or DSML attribute
- *     names whose values are masked in logs</td></tr>
+ *     names whose values are masked in logs and in bodies passed to the error mapper</td></tr>
  * </table>
  *
  * <p>The client is thread-safe; the cookie jar is shared by all calls.
@@ -80,7 +81,7 @@ public final class SoapClient implements AutoCloseable {
     public static final String PROP_LOG_BODIES = "soap.logBodies";
     /** Property: maximum logged body size in bytes, default 4096. */
     public static final String PROP_LOG_MAX_BODY_BYTES = "soap.logMaxBodyBytes";
-    /** Property: additional element names masked in logs. */
+    /** Property: additional element names masked in logs and error-mapper bodies. */
     public static final String PROP_LOG_REDACT_ELEMENTS = "soap.logRedactElements";
 
     /** The WS-Security 1.0 namespace URI. */
@@ -97,6 +98,7 @@ public final class SoapClient implements AutoCloseable {
     private final @Nullable SecretValue tokenPassword;
     private final boolean maintainSession;
     private final SoapWireLog wireLog;
+    private final HttpErrorMapper errorMapper;
     private final System.Logger logger;
     private final Map<String, String> cookies = new LinkedHashMap<>();
 
@@ -108,7 +110,8 @@ public final class SoapClient implements AutoCloseable {
         this.tokenPassword = b.tokenPassword;
         this.maintainSession = b.maintainSession;
         this.logger = b.logger;
-        this.wireLog = new SoapWireLog(b.logger, b.logBodies, b.logMaxBodyBytes, b.redact);
+        this.wireLog = wireLog(b);
+        this.errorMapper = redacting(b.errorMapper, wireLog);
     }
 
     /**
@@ -284,7 +287,7 @@ public final class SoapClient implements AutoCloseable {
             doc = Xml.parse(response.body());
         } catch (ConnectorException e) {
             if (status >= 400) {
-                throw HttpErrorMapper.DEFAULT.map("POST", uri, response);
+                throw errorMapper.map("POST", uri, response);
             }
             throw e;
         }
@@ -292,7 +295,7 @@ public final class SoapClient implements AutoCloseable {
         String ns = version.namespace();
         if (!Xml.is(env, ns, "Envelope")) {
             if (status >= 400) {
-                throw HttpErrorMapper.DEFAULT.map("POST", uri, response);
+                throw errorMapper.map("POST", uri, response);
             }
             throw new ConnectorException(ErrorCode.OTHER, "invalid SOAP response: the root element is not a SOAP "
                     + version.label() + " Envelope but {" + env.getNamespaceURI() + "}" + Xml.localName(env));
@@ -304,9 +307,19 @@ public final class SoapClient implements AutoCloseable {
             throw fault(first.get());
         }
         if (status >= 400) {
-            throw HttpErrorMapper.DEFAULT.map("POST", uri, response);
+            throw errorMapper.map("POST", uri, response);
         }
         return first.orElseThrow(() -> new ConnectorException(ErrorCode.OTHER, "invalid SOAP response: empty Body"));
+    }
+
+    private static SoapWireLog wireLog(Builder b) {
+        return new SoapWireLog(b.logger, b.logBodies, b.logMaxBodyBytes, b.redact);
+    }
+
+    /** Wraps a mapper so that it sees the response body with sensitive values masked. */
+    private static HttpErrorMapper redacting(HttpErrorMapper mapper, SoapWireLog log) {
+        return (method, uri, response) -> mapper.map(method, uri,
+                new RestResponse(response.statusCode(), response.headers(), log.redacted(response.body())));
     }
 
     private SoapFaultException fault(Element fault) {
@@ -390,6 +403,7 @@ public final class SoapClient implements AutoCloseable {
         private boolean logBodies;
         private int logMaxBodyBytes = SoapWireLog.DEFAULT_MAX_BODY_BYTES;
         private List<String> redact = List.of();
+        private HttpErrorMapper errorMapper = HttpErrorMapper.DEFAULT;
 
         private Builder(RestClient.@Nullable Builder restBuilder, @Nullable RestClient rest) {
             this.restBuilder = restBuilder;
@@ -397,7 +411,8 @@ public final class SoapClient implements AutoCloseable {
         }
 
         /**
-         * Returns the builder of the REST client for further settings, for example an error mapper.
+         * Returns the builder of the REST client for further settings, for example TLS or
+         * timeouts. Its error mapper is replaced by {@link #errorMapper(HttpErrorMapper)}.
          *
          * @return the REST client builder
          * @throws IllegalStateException if the builder was created for an existing REST client
@@ -493,7 +508,8 @@ public final class SoapClient implements AutoCloseable {
         }
 
         /**
-         * Adds element or DSML attribute names whose values are masked in logs, in addition to
+         * Adds element or DSML attribute names whose values are masked in logs and in bodies
+         * passed to the {@link #errorMapper(HttpErrorMapper) error mapper}, in addition to
          * {@code password}, {@code oldpassword}, {@code userpassword}, {@code secret},
          * {@code token}, {@code client_secret}, {@code access_token} and {@code refresh_token}.
          *
@@ -506,6 +522,21 @@ public final class SoapClient implements AutoCloseable {
         }
 
         /**
+         * Sets the mapper of HTTP errors that carry no SOAP fault, default
+         * {@link HttpErrorMapper#DEFAULT}. The mapper sees the response body with the values masked
+         * that the body log masks. If this builder creates the REST client, the mapper also maps
+         * the statuses that the REST client handles itself, such as 401 and 503; with
+         * {@link SoapClient#builder(RestClient)} the REST client's own mapper handles those.
+         *
+         * @param value the mapper
+         * @return this builder
+         */
+        public Builder errorMapper(HttpErrorMapper value) {
+            this.errorMapper = Objects.requireNonNull(value, "errorMapper");
+            return this;
+        }
+
+        /**
          * Builds the client.
          *
          * @return the client
@@ -513,7 +544,8 @@ public final class SoapClient implements AutoCloseable {
         public SoapClient build() {
             RestClient client = rest;
             if (client == null) {
-                client = Objects.requireNonNull(restBuilder).logBodies(false).logger(logger).build();
+                client = Objects.requireNonNull(restBuilder).logBodies(false).logger(logger)
+                        .errorMapper(redacting(errorMapper, wireLog(this))).build();
             }
             return new SoapClient(this, client);
         }
