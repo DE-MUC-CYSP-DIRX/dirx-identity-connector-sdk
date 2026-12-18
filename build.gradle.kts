@@ -254,12 +254,17 @@ configure(javaModules) {
 // Deployable bundles of the generic connectors, so that they can be used without own code
 // (see docs/configuration-guide.md): build/connector/<name>-<version>-connector.zip with a
 // directory <name>/ that contains the connector jar and its runtime dependencies. The SDK API
-// is provided by DirX Identity and is not bundled. The jdbc module is also a library for other
-// connectors and registers no connector itself; its bundle adds a registration jar (not published)
-// with the service registration of the generic connector.
-mapOf("scim" to "dirx-dxi-connector-sdk-scim", "jdbc" to "dirx-dxi-connector-sdk-jdbc").forEach { (name, module) ->
+// is provided by DirX Identity and is not bundled. The jdbc and spml modules are also libraries
+// for other connectors and register no connector themselves; their bundles add a registration jar
+// (not published) with the service registration of the generic connector.
+val libraryConnectors = setOf("jdbc", "spml")
+mapOf(
+    "scim" to "dirx-dxi-connector-sdk-scim",
+    "jdbc" to "dirx-dxi-connector-sdk-jdbc",
+    "spml" to "dirx-dxi-connector-sdk-spml",
+).forEach { (name, module) ->
     project(":$module") {
-        val registrationJar = if (name == "jdbc") {
+        val registrationJar = if (name in libraryConnectors) {
             tasks.register<Jar>("registrationJar") {
                 group = "distribution"
                 description = "Assembles the jar that registers the generic '$name' connector in its bundle."

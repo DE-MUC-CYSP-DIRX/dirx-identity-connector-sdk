@@ -372,6 +372,11 @@ public final class RestClient implements AutoCloseable {
                 sleep(backoff(attempt++, response.header("Retry-After")));
                 continue;
             }
+            Optional<ConnectorException> intercepted = request.errorInterceptor()
+                    .flatMap(interceptor -> interceptor.intercept(request.method(), uri, response));
+            if (intercepted.isPresent()) {
+                throw intercepted.get();
+            }
             throw errorMapper.map(request.method(), uri, response);
         }
     }

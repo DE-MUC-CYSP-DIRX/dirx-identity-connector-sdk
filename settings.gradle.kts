@@ -60,6 +60,8 @@ sdkModule("rest")
 sdkModule("scim")
 sdkModule("jdbc")
 sdkModule("flat")
+sdkModule("soap")
+sdkModule("spml")
 
 // Sample connectors (not published); see samples/README.md.
 listOf("csv", "rest", "scim", "jdbc").forEach { sample ->
