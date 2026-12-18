@@ -374,6 +374,100 @@ become `EXISTS` subqueries on the child table.
 The connection URL is the JDBC URL. Bundle the JDBC driver with your connector. See the
 `jdbc` sample for extension points such as soft delete and custom SQL.
 
+### SOAP (`dirx-dxi-connector-sdk-soap`)
+
+`SoapClient` sends SOAP 1.1 and 1.2 requests over a `RestClient`, so authentication, TLS, proxy,
+timeouts and retries are those of the REST module. It uses the JDK DOM only, with no generated
+WSDL classes: build the payload element with the `Xml` helpers, and read the first element of
+the response `Body` that `call` returns.
+
+```java
+SoapClient soap = SoapClient.fromConfiguration(config).logger(ctx.logger(SoapClient.class)).build();
+Document doc = Xml.newDocument();
+Element request = Xml.element(doc, "urn:example", "ex:getUser");
+Element response = soap.call("urn:example#getUser", request);
+```
+
+* SOAP 1.1 posts `text/xml` with a `SOAPAction` header; SOAP 1.2 posts `application/soap+xml`
+  with the `action` parameter.
+* A `Fault` becomes a `SoapFaultException` (a `ConnectorException`) with fault code, subcode,
+  reason and detail; `Client`/`Sender` faults are `INVALID_REQUEST`, others `OTHER`. HTTP errors
+  without a fault are mapped like REST errors (for example 401 `INVALID_CREDENTIALS`, 503
+  retryable `CONNECTION_FAILED`).
+* Responses are parsed namespace-aware; DOCTYPE declarations and external entities are rejected
+  (`OTHER`, "invalid XML response").
+* Cookies set by the service are sent back with later requests of the same client.
+* The REST body logging is off; with `soap.logBodies=true`, `TRACE` logs the XML bodies. The text
+  of elements named `password`, `oldpassword`, `userpassword`, `secret`, `token`, `client_secret`,
+  `access_token` or `refresh_token`, of attributes with these names, and of the values of DSML
+  `attr`/`modification` elements whose `name` is one of them, is replaced by `***`
+  (case-insensitive). The WS-Security `Password` element is always masked.
+
+| Property | Default | Meaning |
+|---|---|---|
+| `soap.version` | `1.1` | `1.1` or `1.2` |
+| `soap.path` | – | Path appended to the connection URL |
+| `soap.wsSecurity` | `none` | `usernameToken` adds a WS-Security `UsernameToken` with `PasswordText` from the connection user and password; set `authType=none` to omit HTTP Basic authentication |
+| `soap.maintainSession` | `true` | Keep the cookies set by the service |
+| `soap.logBodies` | `false` | Log request and response bodies at `TRACE` |
+| `soap.logMaxBodyBytes` | `4096` | Maximum logged body size |
+| `soap.logRedactElements` | – | Further element or DSML attribute names to mask |
+
+The REST properties apply as well. There is no generic SOAP connector: SOAP services are
+WSDL-specific, so connectors build their requests on `SoapClient`.
+
+### SPML (`dirx-dxi-connector-sdk-spml`)
+
+`SpmlClient` speaks SPML 1.0 (DSML 2.0 attributes) and SPML 2.0 (DSML profile) over a
+`SoapClient`: `add`, `modify`, `delete`, `lookup`, `search`, `iterate`, `closeIterator` and
+`test` (`schemaRequest` for 1.0, `listTargetsRequest` for 2.0). Every request is synchronous and
+has its own `requestID`. Attributes, modifications and filters use the DSML 2.0 namespace
+`urn:oasis:names:tc:DSML:2:0:core` (SPML 1.0 wraps values in its own `attr` and `modification`
+elements). Binary values are sent as `xsi:type="xsd:base64Binary"` and read back as `byte[]` when
+`xsi:type` or the unqualified `type` attribute is `base64Binary`; other values are text. A failed
+response becomes a `ConnectorException` by `SpmlErrorMapper`, with the message
+`<request> failed: <error>: <errorMessage>`. For `error="…customError"` the `customError`
+attribute is mapped instead:
+
+| SPML error (part after `#`, case-insensitive) | Error code |
+|---|---|
+| `noSuchIdentifier`, `NO_SUCH_OBJECT` | `NOT_FOUND` |
+| `alreadyExists`, `OBJECT_ALREADY_EXISTS` | `ALREADY_EXISTS` |
+| `ATTRIBUTE_OR_VALUE_EXISTS` | `ATTRIBUTE_OR_VALUE_EXISTS` |
+| `NO_SUCH_ATTRIBUTE`, `NO_SUCH_ATTRIBUTE_VALUE` | `NO_SUCH_ATTRIBUTE` |
+| `malformedRequest`, `invalidIdentifier`, `unsupportedIdentifierType`, `invalidContainment`, `containerNotEmpty`, `missingIdentifier`, `noSuchRequest`, `resultSetTooLarge`, `textValueNotAllowed`, `elementValueNotAllowed` | `INVALID_REQUEST` |
+| `unsupportedOperation`, `unsupportedExecutionMode`, `unsupportedExecutionType`, `unsupportedSelectionType`, `unsupportedProfile`, `unsupportedSearchOperation` | `UNSUPPORTED_OPERATION` |
+| `FAILED.TEMPORARY` | retryable `OTHER` |
+| other | `OTHER` |
+
+A `pending` result is `UNSUPPORTED_OPERATION`: asynchronous execution, batch, bulk, the password
+and suspend capabilities and the XSD profile are not supported.
+
+`SpmlConnector` is a generic connector on top of it, registered as `spml`. Object types map to
+object classes: the class is added on create, searches are restricted to it, and found objects
+get the type of their class. Modifications take plain attribute names; `REMOVE` (also with the
+value selector of `Modification.removeValues`) becomes DSML `delete`. Sub-attributes, other
+selectors and complex values fail with `SCHEMA_VIOLATION`. A search with scope `OBJECT` and a
+base is a lookup. SPML 2.0 searches page with the search iterator, whose ID is the page cookie;
+SPML 1.0 returns all results at once. Extend it through `createClient`, `client()`,
+`objectClass`, `toSpml` and `typed`, or override the operations.
+
+As with `jdbc`, the module jar registers no connector; the `spml` bundle contains a separate
+registration jar.
+
+| Property | Default | Meaning |
+|---|---|---|
+| `spml.version` | `2` | SPML version, `1` or `2` |
+| `spml.targetId` | – | SPML 2.0 `targetID` of all requests |
+| `spml.identifierType` | by identifier type | SPML 1.0 identifier type, a fragment such as `GenericString` or a full URI; without it, `DN`, `GUID`, `URN` and `EMailAddress` identifiers get these types, others `GenericString` |
+| `spml.soapAction` | empty | SOAP action of all requests |
+| `spml.objectClasses` | – | Multi-valued `objectType=class`, for example `User=sapuser` |
+| `spml.objectClassAttribute` | `objectclass` | Attribute holding the object class |
+| `spml.containerIds` | – | SPML 2.0 only: multi-valued `objectType=ID` of the container of new objects |
+| `spml.pageSize` | `100` | SPML 2.0 page size of searches without page size |
+
+The SOAP and REST properties apply as well.
+
 ### Flat projection (`dirx-dxi-connector-sdk-flat`)
 
 `FlatProjection` converts between the structured model and flat name/value pairs in both

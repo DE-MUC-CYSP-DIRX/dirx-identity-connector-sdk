@@ -1,4 +1,4 @@
-# Configuration guide: the generic SCIM and JDBC connectors
+# Configuration guide: the generic SCIM, JDBC and SPML connectors
 
 This guide is for administrators who want to provision a target system with one of the
 connectors that come with the SDK, **without writing code**:
@@ -7,8 +7,9 @@ connectors that come with the SDK, **without writing code**:
 |---|---|---|
 | SCIM 2.0 | `scim` | Any service that offers a SCIM 2.0 API (RFC 7643/7644), for example cloud applications and identity providers |
 | Database (JDBC) | `jdbc` | Accounts and groups stored in tables of a relational database |
+| SPML (SOAP) | `spml` | Any service that offers SPML 1.0 or SPML 2.0 (DSML profile) over SOAP |
 
-You configure both connectors only through properties in DirX Identity. If you need logic that
+You configure these connectors only through properties in DirX Identity. If you need logic that
 cannot be expressed in properties, see the [developer guide](developer-guide.md) instead.
 
 Contents:
@@ -19,8 +20,9 @@ Contents:
 4. [Create the connector configuration](#4-create-the-connector-configuration)
 5. [Configure the SCIM connector](#5-configure-the-scim-connector)
 6. [Configure the JDBC connector](#6-configure-the-jdbc-connector)
-7. [Attribute names in workflows](#7-attribute-names-in-workflows)
-8. [Troubleshooting](#8-troubleshooting)
+7. [Configure the SPML connector](#7-configure-the-spml-connector)
+8. [Attribute names in workflows](#8-attribute-names-in-workflows)
+9. [Troubleshooting](#9-troubleshooting)
 
 ## 1. Before you start
 
@@ -32,19 +34,22 @@ You need:
 * For SCIM: the SCIM base URL of the service and credentials (user/password, OAuth 2.0 client,
   bearer token or API key).
 * For JDBC: the JDBC URL, a database user, and the JDBC driver jar of your database.
+* For SPML: the URL of the SPML SOAP endpoint, credentials, the SPML version (1.0 or 2.0) and,
+  for SPML 2.0, the target ID if the service has several targets.
 
 ## 2. Get the connector bundle
 
 A *connector bundle* is a zip file with one directory that contains the connector and all
-libraries it needs. If your DirX Identity delivery contains `scim-<version>-connector.zip` or
-`jdbc-<version>-connector.zip`, use these files and continue with step 3.
+libraries it needs. If your DirX Identity delivery contains `scim-<version>-connector.zip`,
+`jdbc-<version>-connector.zip` or `spml-<version>-connector.zip`, use these files and continue
+with step 3.
 
 Otherwise, build them from this repository. You need JDK 21 or newer.
 
 ```shell
 git clone https://github.com/DE-MUC-CYSP-DIRX/dirx-identity-connector-sdk.git
 cd dirx-identity-connector-sdk
-./gradlew :dirx-dxi-connector-sdk-scim:connectorBundle :dirx-dxi-connector-sdk-jdbc:connectorBundle
+./gradlew :dirx-dxi-connector-sdk-scim:connectorBundle :dirx-dxi-connector-sdk-jdbc:connectorBundle :dirx-dxi-connector-sdk-spml:connectorBundle
 ```
 
 On Windows, use `.\gradlew.bat`. The bundles are created here:
@@ -53,16 +58,18 @@ On Windows, use `.\gradlew.bat`. The bundles are created here:
 |---|---|
 | SCIM | `scim/build/connector/scim-<version>-connector.zip` |
 | JDBC | `jdbc/build/connector/jdbc-<version>-connector.zip` |
+| SPML | `spml/build/connector/spml-<version>-connector.zip` |
 
 The bundles do not contain the SDK API, because DirX Identity provides it. The JDBC bundle
 does not contain a JDBC driver; you add it in step 3. Besides the connector jar, the JDBC bundle
 contains `dirx-dxi-connector-sdk-jdbc-registration-<version>.jar`, which registers the connector
-`jdbc`; keep it in the bundle directory.
+`jdbc`; keep it in the bundle directory. Likewise, the SPML bundle contains
+`dirx-dxi-connector-sdk-spml-registration-<version>.jar`, which registers the connector `spml`.
 
 ## 3. Install the bundle
 
 1. Unzip the bundle on the IdS-J host into `<IdS-J install>/connectors/`. This creates
-   `connectors/scim/` or `connectors/jdbc/`.
+   `connectors/scim/`, `connectors/jdbc/` or `connectors/spml/`.
 2. **JDBC only:** copy the JDBC driver jar of your database into `connectors/jdbc/`, for
    example `postgresql-42.7.4.jar`, `mssql-jdbc-12.8.1.jre11.jar` or `ojdbc11.jar`.
 3. Restart IdS-J. Loaded bundles are cached until the next restart, so restart IdS-J
@@ -78,20 +85,21 @@ In the DirX Identity Manager, create a Java real-time workflow whose connector i
 
 ### 4.1 General settings
 
-| Setting | SCIM | JDBC |
-|---|---|---|
-| **SDK Connector Name** (`sdkConnectorName`) | `scim` | `jdbc` |
-| **Connector Bundle Path** (`sdkConnectorPath`) | `../connectors/scim` | `../connectors/jdbc` |
-| **Default Object Type** (`defaultObjectType`) | `User` | an object type of `jdbc.tables`, for example `Account` |
-| **Secret Properties** (`sdkSecretProperties`) | `bearerToken`, `apiKey` or `proxyPassword`, if you use them | usually empty |
-| **Secret Attributes** | attributes besides `userPassword` whose values are secrets | the same |
+| Setting | SCIM | JDBC | SPML |
+|---|---|---|---|
+| **SDK Connector Name** (`sdkConnectorName`) | `scim` | `jdbc` | `spml` |
+| **Connector Bundle Path** (`sdkConnectorPath`) | `../connectors/scim` | `../connectors/jdbc` | `../connectors/spml` |
+| **Default Object Type** (`defaultObjectType`) | `User` | an object type of `jdbc.tables`, for example `Account` | an object type of `spml.objectClasses`, for example `User`; any name without mappings |
+| **Secret Properties** (`sdkSecretProperties`) | `bearerToken`, `apiKey` or `proxyPassword`, if you use them | usually empty | `proxyPassword`, if you use it |
+| **Secret Attributes** | attributes besides `userPassword` whose values are secrets | the same | the same |
 
 Set **Connector Bundle Path** either to a path relative to `<IdS-J install>/bin`, the IdS-J
 working directory, as in the table, or to the absolute path of `<IdS-J install>/connectors/scim`
 or `<IdS-J install>/connectors/jdbc`. Instead of the SDK Connector Name, you can set
 **SDK Connector Class** (`sdkConnectorClass`) to
-`solutions.dirx.identity.connector.sdk.scim.ScimConnector` or
-`solutions.dirx.identity.connector.sdk.jdbc.JdbcConnector`.
+`solutions.dirx.identity.connector.sdk.scim.ScimConnector`,
+`solutions.dirx.identity.connector.sdk.jdbc.JdbcConnector` or
+`solutions.dirx.identity.connector.sdk.spml.SpmlConnector`.
 
 **Object types.** Every request that the adapter passes to the connector names an object type
 of the connector, such as `User` and `Group` (SCIM) or a name in `jdbc.tables` (JDBC). The
@@ -118,17 +126,17 @@ several channels, such as accounts and groups, set the object type in each chann
 
 The connection settings come from the connected directory and the bind profile:
 
-| Setting | SCIM | JDBC |
-|---|---|---|
-| URL | SCIM base URL, for example `https://scim.example.com/scim/v2` | JDBC URL, for example `jdbc:postgresql://db.example.com:5432/hr` |
-| User / password | Basic credentials, or the client id and secret for OAuth 2.0 | database user and password |
-| SSL | if set, the URL (and the token URL) must use `https` | not used; configure TLS in the JDBC URL or with `jdbc.property.*` |
-| Key store / trust store | client certificate and trusted CAs (PKCS#12 or JKS) | not used |
+| Setting | SCIM | JDBC | SPML |
+|---|---|---|---|
+| URL | SCIM base URL, for example `https://scim.example.com/scim/v2` | JDBC URL, for example `jdbc:postgresql://db.example.com:5432/hr` | URL of the SPML SOAP endpoint, for example `https://sap.example.com/spml/spmlservice` |
+| User / password | Basic credentials, or the client id and secret for OAuth 2.0 | database user and password | HTTP Basic credentials, or the WS-Security user name token with `soap.wsSecurity=usernameToken` |
+| SSL | if set, the URL (and the token URL) must use `https` | not used; configure TLS in the JDBC URL or with `jdbc.property.*` | as for SCIM |
+| Key store / trust store | client certificate and trusted CAs (PKCS#12 or JKS) | not used | as for SCIM |
 
 ### 4.3 Custom properties
 
 Everything else is configured with *custom properties*, which are name/value pairs in the
-connector configuration. Sections 5 and 6 list them.
+connector configuration. Sections 5, 6 and 7 list them.
 
 * **Names** are case-insensitive: `scim.pageSize` and `SCIM.PAGESIZE` are the same property.
 * **Multi-valued properties** take one value per mapping. Enter each mapping, such as
@@ -150,9 +158,10 @@ object. The test operation checks the configuration and the connection:
 * SCIM reads `ServiceProviderConfig` (see `scim.testPath`).
 * JDBC checks the connection (or runs `jdbc.testQuery`) and reads the metadata of every table
   in `jdbc.tables`.
+* SPML sends a `schemaRequest` (SPML 1.0) or a `listTargetsRequest` (SPML 2.0).
 
 Configuration errors are reported with the error code `CONFIGURATION` and a message that names
-the property. See [Troubleshooting](#8-troubleshooting).
+the property. See [Troubleshooting](#9-troubleshooting).
 
 ## 5. Configure the SCIM connector
 
@@ -381,7 +390,77 @@ rows first. Renaming an object (changing the key) with child rows requires forei
 | MySQL | `jdbc:mysql://host:3306/db` | `limit-offset` |
 | MariaDB | `jdbc:mariadb://host:3306/db` | `limit-offset` |
 
-## 7. Attribute names in workflows
+## 7. Configure the SPML connector
+
+The SPML connector sends SPML requests in SOAP 1.1 or 1.2 envelopes. It supports add, modify,
+delete, search (also lookup by identifier) and test, all synchronous. It does not support
+asynchronous requests, batch, bulk, or the password and suspend capabilities.
+
+### 7.1 Step by step
+
+1. **Connection.** Enter the URL of the SOAP endpoint as the connection URL, and the user and
+   password in the bind profile. By default they are sent as HTTP Basic authentication. For a
+   WS-Security user name token instead, set `soap.wsSecurity=usernameToken` and `authType=none`.
+2. **Version.** Set `spml.version` to `1` for SPML 1.0 (for example SAP NetWeaver User
+   Management Engine) or keep `2` for SPML 2.0. For SPML 2.0, set `spml.targetId` if the service
+   expects a target ID. Set `soap.version=1.2` only if the service requires SOAP 1.2, and
+   `spml.soapAction` if it requires a SOAP action.
+3. **Object types.** If the service keeps several object types apart by an object class
+   attribute, map each object type to its class with `spml.objectClasses`, one value per object
+   type, for example `User=sapuser` and `Group=sapgroup`. The connector adds the class on create,
+   restricts searches to it, and returns found objects with their object type. Set
+   `spml.objectClassAttribute` if the attribute is not `objectclass`. Without mappings, object
+   types are not checked.
+4. **Identifiers.** The identifier from DirX Identity is the SPML 1.0 `identifier` or the SPML
+   2.0 `psoID`. For SPML 1.0, set `spml.identifierType` if the service expects a fixed
+   identifier type, for example `UserIDAndOrDomainName` or a full URI. For SPML 2.0, set
+   `spml.containerIds` to create objects of a type in a container.
+5. **Test.** Run the test operation (4.4).
+
+Example for SAP NetWeaver UME (SPML 1.0):
+
+| Property | Value |
+|---|---|
+| URL (connection) | `https://sap.example.com/spml/spmlservice` |
+| `spml.version` | `1` |
+| `spml.objectClasses` | `User=sapuser`, `Group=sapgroup`, `Role=saprole` |
+
+### 7.2 Attributes and modifications
+
+Attributes are DSML attributes with simple values; binary values are sent as base64. Attribute
+names are passed through as they are: use the names of the service. Names with a dot are read
+as sub-attributes, which SPML does not have, and fail with `SCHEMA_VIOLATION`. Modifications
+become DSML `add`, `replace` and `delete`; deleting single values sends `delete` with these
+values.
+
+SPML 2.0 searches are paged with the search iterator: page size `spml.pageSize` (default 100),
+or the page size of DirX Identity. SPML 1.0 searches return all results at once.
+
+### 7.3 Property reference
+
+The SPML connector also accepts the REST properties of section 5.4 for authentication, proxy,
+timeouts and retries (`authType`, `proxyHost`, `connectTimeout`, `requestTimeout`,
+`maxRetries`, …).
+
+| Property | Default | Meaning |
+|---|---|---|
+| `spml.version` | `2` | SPML version, `1` or `2` |
+| `spml.targetId` | – | SPML 2.0 target ID of all requests |
+| `spml.identifierType` | by identifier | SPML 1.0 identifier type, for example `GenericString`, `DN` or a full URI |
+| `spml.soapAction` | empty | SOAP action of all requests |
+| `spml.objectClasses` | – | multi-valued `objectType=class` |
+| `spml.objectClassAttribute` | `objectclass` | attribute holding the object class |
+| `spml.containerIds` | – | SPML 2.0 only: multi-valued `objectType=containerID` |
+| `spml.pageSize` | `100` | SPML 2.0 page size of searches |
+| `soap.version` | `1.1` | `1.1` or `1.2` |
+| `soap.path` | – | path appended to the connection URL |
+| `soap.wsSecurity` | `none` | `usernameToken` sends the connection user and password as WS-Security user name token |
+| `soap.maintainSession` | `true` | send cookies set by the service with later requests |
+| `soap.logBodies` | `false` | log request and response bodies at `TRACE` |
+| `soap.logMaxBodyBytes` | `4096` | maximum logged body size |
+| `soap.logRedactElements` | – | further element or attribute names whose values are masked in the log |
+
+## 8. Attribute names in workflows
 
 DirX Identity works with flat attribute names. The SDK Connector translates them into the
 structured attributes of the connector:
@@ -409,13 +488,14 @@ Group membership can be mapped at the group or at the user:
   user has been created or updated. To read `memberOf`, and for REPLACE of `memberOf`, also set
   `flat.attributeAliases=memberOf=groups.value`.
 
-For JDBC, the attribute names are the column names, or the names mapped in 6.2.
+For JDBC, the attribute names are the column names, or the names mapped in 6.2. For SPML, they
+are the DSML attribute names of the service (7.2).
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Message or symptom | Cause and fix |
 |---|---|
-| Connector `scim`/`jdbc` not found | Check **Connector Bundle Path** and **SDK Connector Name**, and restart IdS-J after installing the bundle. For JDBC, the bundle directory must contain `dirx-dxi-connector-sdk-jdbc-registration-<version>.jar`. |
+| Connector `scim`/`jdbc`/`spml` not found | Check **Connector Bundle Path** and **SDK Connector Name**, and restart IdS-J after installing the bundle. For JDBC and SPML, the bundle directory must contain `dirx-dxi-connector-sdk-jdbc-registration-<version>.jar` or `dirx-dxi-connector-sdk-spml-registration-<version>.jar`. |
 | `the connection URL is missing` / `the JDBC URL is required` | Set the URL in the connection settings. |
 | `invalid connection URL (must be an http or https URI)` | Use the full SCIM base URL, including `https://`. |
 | `SSL is required by connection settings, but URL scheme is not https` | Use an `https` URL, or clear SSL. |
@@ -434,6 +514,9 @@ For JDBC, the attribute names are the column names, or the names mapped in 6.2.
 | SCIM: unexpected `400` responses | Set `rest.logBodies=true` and the log level of the connector to `TRACE`, and check the request; see 5.2 for common fixes. Switch body logging off again afterwards, because the bodies can contain personal data. |
 | `scim.attributeAliases is no longer supported` | Rename the property to `flat.attributeAliases`. |
 | `scim.typedReplace is no longer supported` | Use `scim.valuePathPatch`. |
+| SPML: `unsupported object type …` | The workflow uses an object type that is not in `spml.objectClasses`. Check the mappings and the **Default Object Type**. |
+| SPML: `unexpected SPML response …` or `SOAP fault …` | The service does not speak the configured version: check `spml.version`, `soap.version` and `spml.soapAction`. Set `soap.logBodies=true` and the log level of the connector to `TRACE` to see the requests and responses; passwords appear as `***`. |
+| SPML: `asynchronous SPML execution is not supported` | The service answered `pending`. Configure it to execute requests synchronously. |
 
 Errors returned by the target are mapped to provisioning errors such as `ALREADY_EXISTS`,
 `NOT_FOUND`, `INVALID_CREDENTIALS` or `PERMISSION_DENIED`. The SCIM connector retries

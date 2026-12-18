@@ -7,8 +7,8 @@ without depending on DirX Identity internals.
   JSpecify provides nullness annotations for the public APIs.
 * **Structured attribute model** with complex values, RFC 7644 paths and PATCH semantics, and
   shared helpers for value conversion, filter evaluation and modifications.
-* **Helper modules** for REST/JSON, SCIM 2.0 and JDBC targets, and a `flat` module for hosts and
-  targets with flat attribute names (`name.givenName`, `emails@work`).
+* **Helper modules** for REST/JSON, SOAP, SPML, SCIM 2.0 and JDBC targets, and a `flat` module for
+  hosts and targets with flat attribute names (`name.givenName`, `emails@work`).
 * **Test kit** with reusable contract tests, so you can run your connector without DirX Identity.
 * **Template and samples** that build with Gradle or Maven.
 
@@ -34,6 +34,8 @@ All artifacts use the groupId `solutions.dirx.identity`.
 | `dirx-dxi-connector-sdk-rest` | `RestClient` with OAuth2, API key and basic authentication, TLS, retries, JSON and paging helpers | api, Jackson |
 | `dirx-dxi-connector-sdk-scim` | Generic, extensible `ScimConnector` (SCIM 2.0); custom schemas and extensions through configuration | api, rest |
 | `dirx-dxi-connector-sdk-jdbc` | Generic, extensible `JdbcConnector`; complex and multi-valued attributes in columns and child tables; `JdbcConnectorBase` and `SqlErrorMapper` as library for own JDBC connectors | api |
+| `dirx-dxi-connector-sdk-soap` | `SoapClient` for SOAP 1.1 and 1.2 on top of `RestClient`: faults, WS-Security UsernameToken, session cookies, hardened XML parsing, masked XML wire log | api, rest |
+| `dirx-dxi-connector-sdk-spml` | `SpmlClient` for SPML 1.0 and 2.0 (DSML) over SOAP, `SpmlErrorMapper`, and the generic, extensible `SpmlConnector` | api, soap |
 | `dirx-dxi-connector-sdk-flat` | `FlatProjection` between the structured model and flat names, for hosts and flat-storage connectors | api, Jackson |
 | `dirx-dxi-connector-sdk-bom` | Aligns the versions of all modules | – |
 
@@ -43,7 +45,7 @@ provider returns invalid or incomplete data there, set `scim.discovery=off` (opt
 
 ## Quick start
 
-To use the generic SCIM or JDBC connector without writing code, follow the
+To use the generic SCIM, JDBC or SPML connector without writing code, follow the
 [configuration guide](docs/configuration-guide.md). To build your own connector:
 
 1. Copy [`template/`](template) and follow its README.
@@ -68,7 +70,7 @@ public class HelloConnector implements Connector, CreateOp {
 
 ## Documentation
 
-* [Configuration guide](docs/configuration-guide.md): install and configure the generic SCIM and JDBC connectors without writing code.
+* [Configuration guide](docs/configuration-guide.md): install and configure the generic SCIM, JDBC and SPML connectors without writing code.
 * [Developer guide](docs/developer-guide.md): concepts, operations, configuration, errors, testing, packaging and deployment.
 * [API design](docs/api-design.md): the API contract and compatibility rules.
 * [Samples](samples/README.md): CSV, REST, SCIM and JDBC connectors.

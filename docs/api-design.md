@@ -25,6 +25,8 @@ UI/configuration editors, migration of existing DirX Identity connectors.
 | `dirx-dxi-connector-sdk-scim` | `solutions.dirx.identity.connector.sdk.scim` | api, rest |
 | `dirx-dxi-connector-sdk-jdbc` | `solutions.dirx.identity.connector.sdk.jdbc` | api, `java.sql` |
 | `dirx-dxi-connector-sdk-flat` | `solutions.dirx.identity.connector.sdk.flat` | api, Jackson; optional projection between the structured model and flat names (section 5) |
+| `dirx-dxi-connector-sdk-soap` | `solutions.dirx.identity.connector.sdk.soap` | api, rest, `java.xml` |
+| `dirx-dxi-connector-sdk-spml` | `solutions.dirx.identity.connector.sdk.spml` | api, soap |
 | `dirx-dxi-connector-sdk-bom` | – | BOM aligning all module versions |
 
 groupId: `solutions.dirx.identity`. All public types live below

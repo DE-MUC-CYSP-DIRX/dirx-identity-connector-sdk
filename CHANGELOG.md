@@ -8,6 +8,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- New modules `soap` and `spml`, hence version 2.5.0; the connector API and the other modules
+  are unchanged. `soap`: `SoapClient` for SOAP 1.1 and 1.2 on top of `RestClient` (same
+  authentication, TLS, proxy, timeouts and retries), JDK DOM only, with `SoapFaultException`
+  (`Client`/`Sender` faults are `INVALID_REQUEST`), WS-Security `UsernameToken`
+  (`soap.wsSecurity`), session cookies (`soap.maintainSession`), hardened XML parsing (no
+  DOCTYPE, no external entities) and `TRACE` body logging (`soap.logBodies`) that masks
+  passwords, also in DSML attributes. `spml`: `SpmlClient` for SPML 1.0 and SPML 2.0 (DSML
+  profile, search capability with iterator), `SpmlErrorMapper`, `DsmlFilterTranslator`, and the
+  generic, extensible `SpmlConnector` (`spml`), shipped as `spml-<version>-connector.zip` with a
+  separate registration jar like `jdbc`. Only synchronous execution; no batch, bulk, password or
+  suspend capabilities.
 - `jdbc`: the module is now also a library for own JDBC connectors. New abstract
   `JdbcConnectorBase` with the shared runtime of `JdbcConnector`: connection configuration with
   overridable `url`/`user`/`password`/`driverPropertyName`, driver loading, one lazily opened
