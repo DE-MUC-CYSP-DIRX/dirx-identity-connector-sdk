@@ -32,10 +32,8 @@ import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
 /**
  * Translates search filters to DSML v2 filter elements ({@code and}, {@code or}, {@code not},
  * {@code equalityMatch}, {@code substrings}, {@code greaterOrEqual}, {@code lessOrEqual},
- * {@code present}, {@code approxMatch}). Not-equal, greater-than and less-than are composed:
- * {@code ne} as {@code not(equalityMatch)}, {@code gt} as {@code and(greaterOrEqual, not(equalityMatch))},
- * {@code lt} accordingly. Element matches are not supported; secret and complex values are
- * rejected with {@link ErrorCode#INVALID_REQUEST}.
+ * {@code present}, {@code approxMatch}). Not-equal, greater-than, less-than and element matches
+ * are not supported; secret and complex values are rejected with {@link ErrorCode#INVALID_REQUEST}.
  */
 public final class DsmlFilterTranslator implements FilterTranslator<Element> {
 
@@ -140,18 +138,4 @@ public final class DsmlFilterTranslator implements FilterTranslator<Element> {
         return valued("approxMatch", attribute, value);
     }
 
-    @Override
-    public Element notEqualTo(String attribute, Object value) throws ConnectorException {
-        return not(equalTo(attribute, value));
-    }
-
-    @Override
-    public Element greaterThan(String attribute, Object value) throws ConnectorException {
-        return and(List.of(greaterOrEqual(attribute, value), not(equalTo(attribute, value))));
-    }
-
-    @Override
-    public Element lessThan(String attribute, Object value) throws ConnectorException {
-        return and(List.of(lessOrEqual(attribute, value), not(equalTo(attribute, value))));
-    }
 }

@@ -18,6 +18,7 @@
 
 package solutions.dirx.identity.connector.sdk.rest;
 
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -27,6 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import org.jspecify.annotations.Nullable;
+import solutions.dirx.identity.connector.sdk.api.ConnectorException;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -46,6 +48,7 @@ public final class RestRequest {
     private final @Nullable byte[] body;
     private final @Nullable String contentType;
     private final List<Integer> acceptedStatus;
+    private final @Nullable ErrorInterceptor errorInterceptor;
 
     private RestRequest(Builder b) {
         this.method = b.method;
@@ -55,6 +58,7 @@ public final class RestRequest {
         this.body = b.body;
         this.contentType = b.contentType;
         this.acceptedStatus = List.copyOf(b.acceptedStatus);
+        this.errorInterceptor = b.errorInterceptor;
     }
 
     private static Map<String, List<String>> copy(Map<String, List<String>> m) {
@@ -189,6 +193,16 @@ public final class RestRequest {
     }
 
     /**
+     * Returns an optional interceptor for unsuccessful responses, invoked only after the
+     * REST client's authentication refresh and retry handling.
+     *
+     * @return the interceptor, if configured
+     */
+    public Optional<ErrorInterceptor> errorInterceptor() {
+        return Optional.ofNullable(errorInterceptor);
+    }
+
+    /**
      * Returns the encoded query string, without leading {@code ?}.
      *
      * @return the query string, empty if there are no parameters
@@ -218,6 +232,20 @@ public final class RestRequest {
         private @Nullable byte[] body;
         private @Nullable String contentType;
         private final List<Integer> acceptedStatus = new ArrayList<>();
+        private @Nullable ErrorInterceptor errorInterceptor;
+
+        /**
+         * Sets an interceptor for unsuccessful responses after authentication refresh and retries.
+         * Returning an exception handles the response; returning an empty optional delegates it to
+         * the REST client's configured error mapper.
+         *
+         * @param value the interceptor
+         * @return this builder
+         */
+        public Builder errorInterceptor(ErrorInterceptor value) {
+            this.errorInterceptor = Objects.requireNonNull(value, "errorInterceptor");
+            return this;
+        }
 
         private Builder(String method, String path) {
             this.method = Objects.requireNonNull(method, "method");
@@ -318,5 +346,20 @@ public final class RestRequest {
         public RestRequest build() {
             return new RestRequest(this);
         }
+    }
+
+    /** Intercepts an unsuccessful HTTP response after the client's authentication and retry logic. */
+    @FunctionalInterface
+    public interface ErrorInterceptor {
+
+        /**
+         * Handles a response or delegates it to the REST client's error mapper.
+         *
+         * @param method   the HTTP method
+         * @param uri      the request URI
+         * @param response the response
+         * @return the exception to throw, or empty to use the REST client's error mapper
+         */
+        Optional<ConnectorException> intercept(String method, URI uri, RestResponse response);
     }
 }

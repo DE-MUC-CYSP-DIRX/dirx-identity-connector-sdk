@@ -130,17 +130,20 @@ class SpmlConnectorTest {
     }
 
     @Test
-    void pagedSearchUsesIteratorAsCookie() throws Exception {
+    void pagedSearchHandlesRepeatedIteratorIds() throws Exception {
         server.reply("<search:searchResponse " + SNS + " status=\"success\">" + pso("a", "x") + pso("b", "x")
-                        + "<search:iterator ID=\"it1\"/></search:searchResponse>",
-                "<search:iterateResponse " + SNS + " status=\"success\">" + pso("c", "x") + "</search:iterateResponse>");
+                        + "<search:iterator ID=\"it:1\"/></search:searchResponse>",
+                "<search:iterateResponse " + SNS + " status=\"success\">" + pso("c", "x")
+                        + "<search:iterator ID=\"it:1\"/></search:iterateResponse>",
+                "<search:iterateResponse " + SNS + " status=\"success\">" + pso("d", "x") + "</search:iterateResponse>");
         open();
         List<ConnectorObject> all = kit.searchAll(SearchRequest.of("user", null).withPage(2, null));
-        assertEquals(List.of("a", "b", "c"), all.stream().map(o -> o.identifier().value()).toList());
+        assertEquals(List.of("a", "b", "c", "d"), all.stream().map(o -> o.identifier().value()).toList());
         assertEquals("2", server.payload(0).getAttribute("maxSelect"));
         assertTrue(Xml.is(server.payload(1), SEARCH, "iterateRequest"));
-        assertEquals("it1", Xml.child(server.payload(1), SEARCH, "iterator").orElseThrow().getAttribute("ID"));
-        assertEquals(2, server.requests().size());
+        assertEquals("it:1", Xml.child(server.payload(1), SEARCH, "iterator").orElseThrow().getAttribute("ID"));
+        assertEquals("it:1", Xml.child(server.payload(2), SEARCH, "iterator").orElseThrow().getAttribute("ID"));
+        assertEquals(3, server.requests().size());
     }
 
     @Test
@@ -151,7 +154,7 @@ class SpmlConnectorTest {
         SearchResult result = ((SpmlConnector) kit.connector()).search(SearchRequest.of("user", null).withPage(1, null),
                 o -> true);
         assertTrue(result.hasMorePages());
-        assertEquals("it1", result.nextPageCookie());
+        assertEquals("1:it1", result.nextPageCookie());
     }
 
     @Test
@@ -193,6 +196,31 @@ class SpmlConnectorTest {
         assertThrows(ConnectorException.class, () -> kit.search("user", null));
         assertTrue(Xml.is(server.lastPayload(), SEARCH, "closeIteratorRequest"));
         assertEquals("it1", Xml.child(server.lastPayload(), SEARCH, "iterator").orElseThrow().getAttribute("ID"));
+    }
+
+    @Test
+    void failedPagedContinuationClosesIterator() throws Exception {
+        server.reply("<search:searchResponse " + SNS + " status=\"success\">"
+                        + "<search:iterator ID=\"it:1\"/></search:searchResponse>",
+                "<search:iterateResponse " + SNS + " status=\"failure\" error=\"customError\"/>",
+                "<search:closeIteratorResponse " + SNS + " status=\"success\"/>");
+        open();
+        SpmlConnector connector = (SpmlConnector) kit.connector();
+        SearchRequest request = SearchRequest.of("user", null).withPage(1, null);
+        SearchResult first = connector.search(request, o -> true);
+        assertThrows(ConnectorException.class,
+                () -> connector.search(request.withPage(1, first.nextPageCookie()), o -> true));
+        assertTrue(Xml.is(server.lastPayload(), SEARCH, "closeIteratorRequest"));
+        assertEquals("it:1", Xml.child(server.lastPayload(), SEARCH, "iterator").orElseThrow().getAttribute("ID"));
+    }
+
+    @Test
+    void malformedPageCookieIsRejected() throws Exception {
+        open();
+        ConnectorException error = assertThrows(ConnectorException.class, () -> ((SpmlConnector) kit.connector())
+                .search(SearchRequest.of("user", null).withPage(1, "bad-cookie"), o -> true));
+        assertEquals(ErrorCode.INVALID_REQUEST, error.getErrorCode());
+        assertTrue(server.requests().isEmpty());
     }
 
     @Test

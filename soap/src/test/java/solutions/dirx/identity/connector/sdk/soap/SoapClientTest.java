@@ -31,6 +31,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -50,7 +51,9 @@ import solutions.dirx.identity.connector.sdk.api.ErrorCode;
 import solutions.dirx.identity.connector.sdk.api.config.ConnectionSettings;
 import solutions.dirx.identity.connector.sdk.api.config.MapConnectorConfiguration;
 import solutions.dirx.identity.connector.sdk.api.model.SecretValue;
+import solutions.dirx.identity.connector.sdk.rest.HttpAuthentication;
 import solutions.dirx.identity.connector.sdk.rest.HttpErrorMapper;
+import solutions.dirx.identity.connector.sdk.rest.RestClient;
 
 class SoapClientTest {
 
@@ -135,6 +138,71 @@ class SoapClientTest {
     }
 
     @Test
+    void soapFaultIsParsedForHttpStatusOutsidePreviouslyAcceptedStatuses() throws Exception {
+        server.reply(403, envelope(SOAP11, "<soap:Fault><faultcode>soap:Client</faultcode>"
+                + "<faultstring>missing object</faultstring></soap:Fault>"));
+        RecordingLogger logger = new RecordingLogger();
+        try (SoapClient client = SoapClient.fromConfiguration(config(Map.of("soap.logBodies", "true")))
+                .logger(logger).build()) {
+            SoapFaultException e = assertThrows(SoapFaultException.class, () -> client.call("a", payload("p")));
+            assertEquals(ErrorCode.INVALID_REQUEST, e.getErrorCode());
+            assertEquals("missing object", e.reason());
+        }
+        assertTrue(logger.text().contains("SOAP response 403"), logger.text());
+    }
+
+    @Test
+    void existingRestClientParsesFaultsAndRetainsItsErrorMapper() throws Exception {
+        server.reply(403, envelope(SOAP11, "<soap:Fault><faultcode>soap:Client</faultcode>"
+                + "<faultstring>forbidden item</faultstring></soap:Fault>"));
+        server.reply(404, "<html>missing</html>");
+        List<Integer> mapped = new ArrayList<>();
+        RestClient rest = RestClient.builder(URI.create(server.url())).maxRetries(0)
+                .errorMapper((method, uri, response) -> {
+                    mapped.add(response.statusCode());
+                    return new ConnectorException(ErrorCode.ALREADY_EXISTS, "custom REST mapping");
+                }).build();
+        try (SoapClient client = SoapClient.builder(rest).build()) {
+            SoapFaultException fault = assertThrows(SoapFaultException.class,
+                    () -> client.call("a", payload("p")));
+            assertEquals("forbidden item", fault.reason());
+            ConnectorException mappedError = assertThrows(ConnectorException.class,
+                    () -> client.call("a", payload("p")));
+            assertEquals(ErrorCode.ALREADY_EXISTS, mappedError.getErrorCode());
+        }
+        assertEquals(List.of(404), mapped);
+    }
+
+    @Test
+    void soapFaultInterceptionRunsAfterAuthenticationRefreshAndRetry() throws Exception {
+        server.reply(401, "");
+        server.reply(429, "");
+        server.reply(403, envelope(SOAP11, "<soap:Fault><faultcode>soap:Client</faultcode>"
+                + "<faultstring>rejected</faultstring></soap:Fault>"));
+        int[] refreshes = {0};
+        HttpAuthentication authentication = new HttpAuthentication() {
+            @Override
+            public void apply(java.net.http.HttpRequest.Builder request) {
+            }
+
+            @Override
+            public boolean refresh() {
+                refreshes[0]++;
+                return true;
+            }
+        };
+        RestClient rest = RestClient.builder(URI.create(server.url())).maxRetries(1)
+                .retryBackoff(Duration.ZERO).authentication(authentication).build();
+        try (SoapClient client = SoapClient.builder(rest).build()) {
+            SoapFaultException fault = assertThrows(SoapFaultException.class,
+                    () -> client.call("a", payload("p")));
+            assertEquals("rejected", fault.reason());
+        }
+        assertEquals(1, refreshes[0]);
+        assertEquals(3, server.requests.size());
+    }
+
+    @Test
     void soap12SenderFaultIsInvalidRequest() throws Exception {
         server.reply(400, envelope(SOAP12, "<soap:Fault><soap:Code><soap:Value>soap:Sender</soap:Value>"
                 + "<soap:Subcode><soap:Value>m:BadId</soap:Value></soap:Subcode></soap:Code>"
@@ -169,6 +237,7 @@ class SoapClientTest {
         server.reply(400, "<html>user exists</html>");
         server.reply(500, "<error><password>pw1</password></error>");
         server.reply(401, "<x token=\"pw2\"/>");
+        server.reply(404, "<html>not found</html>");
         List<Integer> mapped = new ArrayList<>();
         List<String> bodies = new ArrayList<>();
         HttpErrorMapper mapper = (method, uri, response) -> {
@@ -177,14 +246,26 @@ class SoapClientTest {
             return new ConnectorException(ErrorCode.ALREADY_EXISTS, "mapped " + response.statusCode());
         };
         try (SoapClient client = SoapClient.fromConfiguration(config(Map.of())).errorMapper(mapper).build()) {
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 4; i++) {
                 assertEquals(ErrorCode.ALREADY_EXISTS,
                         assertThrows(ConnectorException.class, () -> client.call("a", payload("p"))).getErrorCode());
             }
         }
-        assertEquals(List.of(400, 500, 401), mapped);
+        assertEquals(List.of(400, 500, 401, 404), mapped);
         assertEquals(List.of("<html>user exists</html>", "<error><password>***</password></error>",
-                "<x token=\"***\"/>"), bodies);
+                "<x token=\"***\"/>", "<html>not found</html>"), bodies);
+    }
+
+    @Test
+    void nonFaultHttpStatusUsesMapperEvenWhenSoapEnvelopeHasNoBody() throws Exception {
+        server.reply(500, "<soap:Envelope xmlns:soap=\"" + SOAP11 + "\"/>");
+        HttpErrorMapper mapper = (method, uri, response) ->
+                new ConnectorException(ErrorCode.ALREADY_EXISTS, "mapped " + response.statusCode());
+        try (SoapClient client = SoapClient.fromConfiguration(config(Map.of())).errorMapper(mapper).build()) {
+            ConnectorException e = assertThrows(ConnectorException.class, () -> client.call("a", payload("p")));
+            assertEquals(ErrorCode.ALREADY_EXISTS, e.getErrorCode());
+            assertEquals("mapped 500", e.getMessage());
+        }
     }
 
     @Test
@@ -325,6 +406,48 @@ class SoapClientTest {
             client.call("a", payload("p"));
         }
         assertNull(server.requests.get(1).header("Cookie"));
+    }
+
+    @Test
+    void sessionCookiesRespectUriScopeSecurityAndExpiration() throws Exception {
+        server.reply(200, envelope(SOAP11, "<x/>"), Map.of("Set-Cookie", "base=one; Path=/api"));
+        server.reply(200, envelope(SOAP11, "<x/>"),
+                Map.of("Set-Cookie", "deep=two; Path=/api/private/more"));
+        server.reply(200, envelope(SOAP11, "<x/>"), Map.of("Set-Cookie", "secure=three; Path=/api; Secure"));
+        server.reply(200, envelope(SOAP11, "<x/>"),
+                Map.of("Set-Cookie", "foreign=four; Domain=attacker.invalid; Path=/api"));
+        server.reply(200, envelope(SOAP11, "<x/>"),
+                Map.of("Set-Cookie", "expired=five; Path=/api; Expires=Wed, 21 Oct 2015 07:28:00 GMT"));
+        server.reply(200, envelope(SOAP11, "<x/>"));
+        try (SoapClient client = SoapClient.fromConfiguration(config(Map.of("soap.path", "/api/private/service")))
+                .build()) {
+            for (int i = 0; i < 6; i++) {
+                client.call("a", payload("p"));
+            }
+        }
+        assertNull(server.requests.get(0).header("Cookie"));
+        for (int i = 1; i < 6; i++) {
+            assertEquals("base=one", server.requests.get(i).header("Cookie"));
+        }
+    }
+
+    @Test
+    void positiveMaxAgeCookiesExpire() throws Exception {
+        server.reply(200, envelope(SOAP11, "<x/>"),
+                Map.of("Set-Cookie", "short-lived=value; Path=/; Max-Age=1"));
+        server.reply(200, envelope(SOAP11, "<x/>"));
+        server.reply(200, envelope(SOAP11, "<x/>"));
+        SoapClient client = client(Map.of());
+        try (client) {
+            client.call("a", payload("p"));
+            client.call("a", payload("p"));
+            Thread.sleep(2_200);
+            client.call("a", payload("p"));
+        }
+        assertNull(server.requests.get(0).header("Cookie"));
+        assertTrue(server.requests.get(1).header("Cookie").contains("short-lived"));
+        assertTrue(server.requests.get(1).header("Cookie").contains("value"));
+        assertNull(server.requests.get(2).header("Cookie"));
     }
 
     @Test

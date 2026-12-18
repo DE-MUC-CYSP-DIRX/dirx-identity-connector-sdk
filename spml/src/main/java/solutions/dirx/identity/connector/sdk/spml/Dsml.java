@@ -83,7 +83,7 @@ final class Dsml {
      * Reads the value children of an element; base64Binary values ({@code xsi:type} or the
      * unqualified {@code type} attribute used by DirX) become {@code byte[]}.
      */
-    static List<Object> values(Element parent) {
+    static List<Object> values(Element parent) throws ConnectorException {
         List<Object> values = new ArrayList<>();
         for (Element v : Xml.children(parent, null, "value")) {
             String type = v.hasAttributeNS(Xml.XSI_NAMESPACE, "type")
@@ -91,7 +91,12 @@ final class Dsml {
                     : v.getAttribute("type");
             String text = Xml.text(v);
             if (type.substring(type.indexOf(':') + 1).toLowerCase(Locale.ROOT).equals("base64binary")) {
-                values.add(Base64.getMimeDecoder().decode(text.strip()));
+                try {
+                    values.add(Base64.getDecoder().decode(text.replaceAll("\\s", "")));
+                } catch (IllegalArgumentException e) {
+                    throw new ConnectorException(ErrorCode.OTHER,
+                            "attribute '" + parent.getAttribute("name") + "' has an invalid base64Binary value", e);
+                }
             } else {
                 values.add(text);
             }
@@ -100,7 +105,7 @@ final class Dsml {
     }
 
     /** Reads the {@code attr} children of an element; attributes with the same name are merged. */
-    static List<Attribute> attributes(Element parent) {
+    static List<Attribute> attributes(Element parent) throws ConnectorException {
         Map<String, List<Object>> merged = new LinkedHashMap<>();
         Map<String, String> names = new LinkedHashMap<>();
         for (Element attr : Xml.children(parent, null, "attr")) {

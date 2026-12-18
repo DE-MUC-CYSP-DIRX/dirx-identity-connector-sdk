@@ -18,6 +18,7 @@
 
 package solutions.dirx.identity.connector.sdk.spml;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -70,7 +71,7 @@ import solutions.dirx.identity.connector.sdk.soap.SoapClient;
  * selectors and complex values fail with {@link ErrorCode#SCHEMA_VIOLATION}.
  *
  * <p>Searches with scope {@code OBJECT} and a base are lookups. SPML 2.0 searches are paged with
- * the search iterator, whose ID is the page cookie; SPML 1.0 returns all results at once. The
+ * the search iterator, whose ID is encoded in the page cookie; SPML 1.0 returns all results at once. The
  * requested attributes are selected on the client side.
  *
  * <p>Configuration, besides the connection URL, user, password and the properties of
@@ -360,11 +361,22 @@ public class SpmlConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
             return SearchResult.done();
         }
         boolean paged = request.pageSize() > 0;
-        SpmlPage page = request.pageCookie() != null
-                ? spml.iterate(request.pageCookie())
-                : spml.search(request.base(), request.scope(), filter, Set.of(), paged ? request.pageSize() : pageSize);
+        String cookie = request.pageCookie();
+        BigInteger sequence = BigInteger.ZERO;
         String open = null;
+        if (cookie != null) {
+            int separator = cookie.indexOf(':');
+            if (separator <= 0 || separator == cookie.length() - 1
+                    || !cookie.substring(0, separator).matches("[0-9]+")) {
+                throw new ConnectorException(ErrorCode.INVALID_REQUEST, "Invalid page cookie");
+            }
+            sequence = new BigInteger(cookie.substring(0, separator));
+            open = cookie.substring(separator + 1);
+        }
         try {
+            SpmlPage page = open != null
+                    ? spml.iterate(open)
+                    : spml.search(request.base(), request.scope(), filter, Set.of(), paged ? request.pageSize() : pageSize);
             while (true) {
                 open = page.iteratorId();
                 for (ConnectorObject o : page.objects()) {
@@ -376,9 +388,9 @@ public class SpmlConnector implements Connector, TestOp, CreateOp, SearchOp, Upd
                     return SearchResult.done();
                 }
                 if (paged) {
-                    String cookie = open;
+                    String nextCookie = sequence.add(BigInteger.ONE) + ":" + open;
                     open = null;
-                    return SearchResult.nextPage(cookie);
+                    return SearchResult.nextPage(nextCookie);
                 }
                 page = spml.iterate(open);
             }

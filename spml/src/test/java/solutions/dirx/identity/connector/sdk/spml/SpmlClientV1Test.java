@@ -181,20 +181,34 @@ class SpmlClientV1Test {
     @Test
     void lookupSearchesWithBaseAndProjects() throws Exception {
         server.reply("<spml:searchResponse " + NS + " " + SUCCESS + ">"
-                + entry("JDOE", "<spml:attr name=\"cn\"><dsml:value>J</dsml:value></spml:attr>"
+                + entry("jdoe", "<spml:attr name=\"cn\"><dsml:value>J</dsml:value></spml:attr>"
                 + "<spml:attr name=\"mail\"><dsml:value>j@x</dsml:value></spml:attr>")
                 + "</spml:searchResponse>");
         Optional<ConnectorObject> found = client.lookup(Identifier.of("jdoe"), Set.of("mail"));
-        assertEquals("JDOE", found.orElseThrow().identifier().value());
+        assertEquals("jdoe", found.orElseThrow().identifier().value());
         assertTrue(found.get().attribute("cn").isEmpty());
         assertEquals("j@x", found.get().firstString("mail").orElseThrow());
         assertTrue(Xml.child(server.lastPayload(), V1, "searchBase").isPresent());
     }
 
     @Test
+    void lookupDoesNotMatchIdentifierWithDifferentCase() throws Exception {
+        server.reply("<spml:searchResponse " + NS + " " + SUCCESS + ">" + entry("JDOE", "")
+                + "</spml:searchResponse>");
+        assertTrue(client.lookup(Identifier.of("jdoe"), Set.of()).isEmpty());
+    }
+
+    @Test
     void lookupOfUnknownIdentifierIsEmpty() throws Exception {
         server.reply("<spml:searchResponse " + NS + " result=\"urn:oasis:names:tc:SPML:1:0#failure\""
                 + " error=\"urn:oasis:names:tc:SPML:1:0#noSuchIdentifier\"/>");
+        assertTrue(client.lookup(Identifier.of("x"), Set.of()).isEmpty());
+    }
+
+    @Test
+    void lookupDoesNotReturnSingleMismatchedSearchResult() throws Exception {
+        server.reply("<spml:searchResponse " + NS + " " + SUCCESS + ">" + entry("other", "")
+                + "</spml:searchResponse>");
         assertTrue(client.lookup(Identifier.of("x"), Set.of()).isEmpty());
     }
 

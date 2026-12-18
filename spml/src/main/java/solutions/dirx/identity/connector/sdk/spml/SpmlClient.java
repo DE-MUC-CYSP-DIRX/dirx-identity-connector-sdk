@@ -244,15 +244,18 @@ public class SpmlClient implements AutoCloseable {
         try {
             if (version == SpmlVersion.V1) {
                 List<ConnectorObject> found = search(identifier, SearchScope.OBJECT, null, attributes, 0).objects();
-                return found.stream().filter(o -> o.identifier().value().equalsIgnoreCase(identifier.value()))
-                        .findFirst().or(() -> found.size() == 1 ? Optional.of(found.getFirst()) : Optional.empty());
+                return found.stream().filter(o -> o.identifier().value().equals(identifier.value()))
+                        .findFirst();
             }
             Request r = new Request("lookupRequest");
             r.root.setAttribute("returnData", "everything");
             r.root.appendChild(psoId(r.doc, "psoID", identifier.value()));
             Element response = send(r, "lookupResponse");
-            return Xml.child(response, null, "pso").flatMap(p -> readPso(p, identifier.type()))
-                    .map(o -> AttributeProjection.project(o, attributes));
+            Optional<Element> pso = Xml.child(response, null, "pso");
+            if (pso.isEmpty()) {
+                return Optional.empty();
+            }
+            return readPso(pso.get(), identifier.type()).map(o -> AttributeProjection.project(o, attributes));
         } catch (ConnectorException e) {
             if (e.getErrorCode() == ErrorCode.NOT_FOUND) {
                 return Optional.empty();
@@ -302,7 +305,9 @@ public class SpmlClient implements AutoCloseable {
                 if (id.isEmpty()) {
                     continue;
                 }
-                List<Attribute> attrs = Xml.child(entry, null, "attributes").map(Dsml::attributes).orElse(List.of());
+                Optional<Element> attributesElement = Xml.child(entry, null, "attributes");
+                List<Attribute> attrs = attributesElement.isPresent()
+                        ? Dsml.attributes(attributesElement.get()) : List.of();
                 objects.add(AttributeProjection.project(new ConnectorObject(null, id.get(), attrs), attributes));
             }
             return new SpmlPage(objects, null);
@@ -374,10 +379,11 @@ public class SpmlClient implements AutoCloseable {
         return r;
     }
 
-    private SpmlPage page(Element response, Set<String> attributes) {
+    private SpmlPage page(Element response, Set<String> attributes) throws ConnectorException {
         List<ConnectorObject> objects = new ArrayList<>();
         for (Element pso : Xml.children(response, null, "pso")) {
-            readPso(pso, IdentifierType.GENERIC).ifPresent(o -> objects.add(AttributeProjection.project(o, attributes)));
+            Optional<ConnectorObject> object = readPso(pso, IdentifierType.GENERIC);
+            object.ifPresent(o -> objects.add(AttributeProjection.project(o, attributes)));
         }
         String iterator = Xml.child(response, null, "iterator").map(i -> i.getAttribute("ID"))
                 .filter(s -> !s.isEmpty()).orElse(null);
@@ -488,12 +494,13 @@ public class SpmlClient implements AutoCloseable {
         return Optional.of(new Identifier(id.get(), t));
     }
 
-    private Optional<ConnectorObject> readPso(Element pso, IdentifierType type) {
+    private Optional<ConnectorObject> readPso(Element pso, IdentifierType type) throws ConnectorException {
         String id = Xml.child(pso, null, "psoID").map(p -> p.getAttribute("ID")).orElse("");
         if (id.isEmpty()) {
             return Optional.empty();
         }
-        List<Attribute> attrs = Xml.child(pso, null, "data").map(Dsml::attributes).orElse(List.of());
+        Optional<Element> data = Xml.child(pso, null, "data");
+        List<Attribute> attrs = data.isPresent() ? Dsml.attributes(data.get()) : List.of();
         return Optional.of(new ConnectorObject(null, new Identifier(id, type), attrs));
     }
 

@@ -19,15 +19,14 @@
 package solutions.dirx.identity.connector.sdk.soap;
 
 import java.net.URI;
+import java.net.CookieManager;
+import java.net.CookiePolicy;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -100,7 +99,7 @@ public final class SoapClient implements AutoCloseable {
     private final SoapWireLog wireLog;
     private final HttpErrorMapper errorMapper;
     private final System.Logger logger;
-    private final Map<String, String> cookies = new LinkedHashMap<>();
+    private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER);
 
     private SoapClient(Builder b, RestClient rest) {
         this.rest = rest;
@@ -226,18 +225,18 @@ public final class SoapClient implements AutoCloseable {
         wireLog.request(uri, action, envelope);
         RestRequest.Builder request = RestRequest.post(path)
                 .body(Xml.toBytes(envelope), version.contentType(action))
-                .accept(400, 500);
+                .errorInterceptor(this::interceptError);
         if (version == SoapVersion.V1_1) {
             request.header("SOAPAction", "\"" + action + "\"");
         }
-        String cookie = cookieHeader();
+        String cookie = cookieHeader(uri);
         if (cookie != null) {
             request.header("Cookie", cookie);
         }
         RestResponse response = rest.send(request.build());
         wireLog.response(uri, response.statusCode(), response.body());
         if (maintainSession) {
-            storeCookies(response);
+            storeCookies(uri, response);
         }
         return body(uri, response);
     }
@@ -281,12 +280,11 @@ public final class SoapClient implements AutoCloseable {
     }
 
     private Element body(URI uri, RestResponse response) throws ConnectorException {
-        int status = response.statusCode();
         Document doc;
         try {
             doc = Xml.parse(response.body());
         } catch (ConnectorException e) {
-            if (status >= 400) {
+            if (!response.isSuccess()) {
                 throw errorMapper.map("POST", uri, response);
             }
             throw e;
@@ -294,7 +292,7 @@ public final class SoapClient implements AutoCloseable {
         Element env = doc.getDocumentElement();
         String ns = version.namespace();
         if (!Xml.is(env, ns, "Envelope")) {
-            if (status >= 400) {
+            if (!response.isSuccess()) {
                 throw errorMapper.map("POST", uri, response);
             }
             throw new ConnectorException(ErrorCode.OTHER, "invalid SOAP response: the root element is not a SOAP "
@@ -306,10 +304,45 @@ public final class SoapClient implements AutoCloseable {
         if (first.isPresent() && Xml.is(first.get(), ns, "Fault")) {
             throw fault(first.get());
         }
-        if (status >= 400) {
+        if (!response.isSuccess()) {
             throw errorMapper.map("POST", uri, response);
         }
         return first.orElseThrow(() -> new ConnectorException(ErrorCode.OTHER, "invalid SOAP response: empty Body"));
+    }
+
+    private Optional<ConnectorException> interceptError(String method, URI uri, RestResponse response) {
+        wireLog.response(uri, response.statusCode(), response.body());
+        if (maintainSession) {
+            storeCookies(uri, response);
+        }
+        Optional<SoapFaultException> soapFault = soapFault(response.body());
+        if (soapFault.isPresent()) {
+            return Optional.of(soapFault.get());
+        }
+        if (response.statusCode() == 400 || response.statusCode() == 500) {
+            return Optional.of(errorMapper.map(method, uri, response));
+        }
+        return Optional.empty();
+    }
+
+    private Optional<SoapFaultException> soapFault(String responseBody) {
+        Document doc;
+        try {
+            doc = Xml.parse(responseBody);
+        } catch (ConnectorException e) {
+            return Optional.empty();
+        }
+        Element env = doc.getDocumentElement();
+        String ns = version.namespace();
+        if (!Xml.is(env, ns, "Envelope")) {
+            return Optional.empty();
+        }
+        Optional<Element> body = Xml.child(env, ns, "Body");
+        if (body.isEmpty()) {
+            return Optional.empty();
+        }
+        return Xml.children(body.get()).stream().filter(child -> Xml.is(child, ns, "Fault"))
+                .findFirst().map(this::fault);
     }
 
     private static SoapWireLog wireLog(Builder b) {
@@ -339,46 +372,34 @@ public final class SoapClient implements AutoCloseable {
         return new SoapFaultException(value, subcode, reason, Xml.child(fault, ns, "Detail").orElse(null));
     }
 
-    private @Nullable String cookieHeader() {
+    private @Nullable String cookieHeader(URI uri) {
         if (!maintainSession) {
             return null;
         }
-        synchronized (cookies) {
-            if (cookies.isEmpty()) {
-                return null;
+        Map<String, List<String>> headers;
+        try {
+            synchronized (cookies) {
+                headers = cookies.get(uri, Map.of());
             }
-            return cookies.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue())
-                    .collect(Collectors.joining("; "));
+        } catch (java.io.IOException e) {
+            logger.log(System.Logger.Level.WARNING, "Could not read SOAP session cookies", e);
+            return null;
         }
+        List<String> values = headers.get("Cookie");
+        return values == null || values.isEmpty() ? null : String.join("; ", values);
     }
 
-    private void storeCookies(RestResponse response) {
+    private void storeCookies(URI uri, RestResponse response) {
         List<String> values = response.headers().allValues("Set-Cookie");
         if (values.isEmpty()) {
             return;
         }
-        synchronized (cookies) {
-            for (String header : values) {
-                String[] parts = header.split(";");
-                int eq = parts[0].indexOf('=');
-                if (eq <= 0) {
-                    continue;
-                }
-                String name = parts[0].substring(0, eq).strip();
-                String value = parts[0].substring(eq + 1).strip();
-                boolean expired = value.isEmpty();
-                for (int i = 1; i < parts.length; i++) {
-                    String attr = parts[i].strip().toLowerCase(Locale.ROOT).replace(" ", "");
-                    if (attr.equals("max-age=0") || attr.startsWith("max-age=-")) {
-                        expired = true;
-                    }
-                }
-                if (expired) {
-                    cookies.remove(name);
-                } else {
-                    cookies.put(name, value);
-                }
+        try {
+            synchronized (cookies) {
+                cookies.put(uri, Map.of("Set-Cookie", values));
             }
+        } catch (java.io.IOException e) {
+            logger.log(System.Logger.Level.WARNING, "Could not store SOAP session cookies", e);
         }
     }
 

@@ -452,9 +452,10 @@ object classes: the class is added on create, searches are restricted to it, and
 get the type of their class. Modifications take plain attribute names; `REMOVE` (also with the
 value selector of `Modification.removeValues`) becomes DSML `delete`. Sub-attributes, other
 selectors and complex values fail with `SCHEMA_VIOLATION`. A search with scope `OBJECT` and a
-base is a lookup. SPML 2.0 searches page with the search iterator, whose ID is the page cookie;
-SPML 1.0 returns all results at once. Extend it through `createClient`, `client()`,
-`objectClass`, `toSpml` and `typed`, or override the operations.
+base is a lookup. SPML 2.0 searches page with the search iterator, whose ID is encoded in the page
+cookie; SPML 1.0 returns all results at once. Not-equal, greater-than and less-than filters are
+unsupported because DSML cannot express their multi-valued matching semantics. Extend it through
+`createClient`, `client()`, `objectClass`, `toSpml` and `typed`, or override the operations.
 
 As with `jdbc`, the module jar registers no connector; the `spml` bundle contains a separate
 registration jar.

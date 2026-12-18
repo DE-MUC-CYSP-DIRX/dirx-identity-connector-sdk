@@ -27,9 +27,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.StringJoiner;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import org.w3c.dom.Attr;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -53,9 +50,6 @@ final class SoapWireLog {
     private final boolean enabled;
     private final int maxBodyBytes;
     private final Set<String> redact;
-    private final Pattern elementPattern;
-    private final Pattern attributePattern;
-    private final Pattern namedPattern;
 
     SoapWireLog(System.Logger logger, boolean enabled, int maxBodyBytes, Collection<String> extraRedact) {
         this.logger = logger;
@@ -66,12 +60,6 @@ final class SoapWireLog {
         extraRedact.stream().map(String::strip).filter(s -> !s.isEmpty())
                 .forEach(n -> names.add(n.toLowerCase(Locale.ROOT)));
         this.redact = Set.copyOf(names);
-        String alternatives = names.stream().map(Pattern::quote).collect(Collectors.joining("|"));
-        this.elementPattern = Pattern.compile("(?i)(<(?:[\\w.-]+:)?(?:" + alternatives + ")(?:\\s[^>]*)?>)[^<]*");
-        this.attributePattern = Pattern.compile("(?i)(\\s(?:[\\w.-]+:)?(?:" + alternatives
-                + ")\\s*=\\s*)(\"[^\"]*\"|'[^']*')");
-        this.namedPattern = Pattern.compile("(?is)(\\sname\\s*=\\s*[\"'](?:" + alternatives
-                + ")[\"'][^>]*>)(.*?)(</(?:[\\w.-]+:)?(?:attr|modification)\\s*>)");
     }
 
     boolean active() {
@@ -118,7 +106,7 @@ final class SoapWireLog {
         try {
             return redacted(Xml.parse(body));
         } catch (ConnectorException e) {
-            return redactText(body);
+            return MASK;
         }
     }
 
@@ -150,6 +138,7 @@ final class SoapWireLog {
             if (children.isEmpty()) {
                 element.setTextContent(MASK);
             } else {
+                children.forEach(this::mask);
                 children.forEach(c -> c.setTextContent(MASK));
             }
             return;
@@ -161,12 +150,6 @@ final class SoapWireLog {
         return redact.contains(name.toLowerCase(Locale.ROOT));
     }
 
-    private String redactText(String body) {
-        String text = elementPattern.matcher(body).replaceAll(m -> Matcher.quoteReplacement(m.group(1) + MASK));
-        text = attributePattern.matcher(text).replaceAll(m -> Matcher.quoteReplacement(m.group(1) + "\"" + MASK + "\""));
-        return namedPattern.matcher(text).replaceAll(m -> Matcher.quoteReplacement(
-                m.group(1) + m.group(2).replaceAll(">[^<]+<", ">" + MASK + "<") + m.group(3)));
-    }
     String truncate(String text) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (bytes.length <= maxBodyBytes) {

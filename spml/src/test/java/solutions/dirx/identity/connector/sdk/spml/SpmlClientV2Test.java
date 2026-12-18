@@ -247,6 +247,18 @@ class SpmlClientV2Test {
     }
 
     @Test
+    void invalidBase64IsReportedWithAttributeContext() {
+        server.reply("<spml:lookupResponse " + NS + " status=\"success\" xmlns:xsi=\""
+                + Xml.XSI_NAMESPACE + "\"><spml:pso><spml:psoID ID=\"x\"/><spml:data>"
+                + "<dsml:attr name=\"photo\"><dsml:value xsi:type=\"xsd:base64Binary\">AQ*D</dsml:value></dsml:attr>"
+                + "</spml:data></spml:pso></spml:lookupResponse>");
+        ConnectorException e = assertThrows(ConnectorException.class,
+                () -> client.lookup(Identifier.of("x"), Set.of()));
+        assertEquals(ErrorCode.OTHER, e.getErrorCode());
+        assertTrue(e.getMessage().contains("photo"), e.getMessage());
+    }
+
+    @Test
     void complexValuesAreSchemaViolations() {
         ConnectorException e = assertThrows(ConnectorException.class, () -> client.add(Identifier.of("x"), null,
                 List.of(Attribute.of("name", ComplexValue.of("given", "J")))));
@@ -257,14 +269,15 @@ class SpmlClientV2Test {
     @Test
     void filterTranslatorComposesMissingOperators() throws Exception {
         DsmlFilterTranslator t = new DsmlFilterTranslator(Xml.newDocument(), DSML);
-        Element ne = t.translate(new SearchFilter.NotEquals("cn", "a"));
-        assertEquals("not", Xml.localName(ne));
-        assertEquals("equalityMatch", Xml.localName(Xml.children(ne).getFirst()));
-        Element gt = t.translate(new SearchFilter.GreaterThan("n", 5));
-        assertEquals("and", Xml.localName(gt));
-        assertEquals(List.of("greaterOrEqual", "not"), Xml.children(gt).stream().map(Xml::localName).toList());
-        Element lt = t.translate(new SearchFilter.LessThan("n", 5));
-        assertEquals(List.of("lessOrEqual", "not"), Xml.children(lt).stream().map(Xml::localName).toList());
+        assertEquals(ErrorCode.UNSUPPORTED_OPERATION,
+                assertThrows(ConnectorException.class, () -> t.translate(new SearchFilter.NotEquals("cn", "a")))
+                        .getErrorCode());
+        assertEquals(ErrorCode.UNSUPPORTED_OPERATION,
+                assertThrows(ConnectorException.class, () -> t.translate(new SearchFilter.GreaterThan("n", 5)))
+                        .getErrorCode());
+        assertEquals(ErrorCode.UNSUPPORTED_OPERATION,
+                assertThrows(ConnectorException.class, () -> t.translate(new SearchFilter.LessThan("n", 5)))
+                        .getErrorCode());
         Element approx = t.translate(new SearchFilter.Approx("cn", "jon"));
         assertEquals("approxMatch", Xml.localName(approx));
         Element or = t.translate(new SearchFilter.Or(List.of(new SearchFilter.Present("mail"),
